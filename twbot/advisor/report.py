@@ -113,6 +113,8 @@ def build_telegram(day: date, regime: Regime, chosen: list[Pick], n_scan: int,
     for i, p in enumerate(rebound_chosen or [], 1):
         lines = pick_block(p, i)
         txt = "\n".join(html.escape(x.replace("**", "").replace("### ", "")) for x in lines)
+        if "mis_score" in p.extra:
+            txt = f"🎯 錯殺可能性 {p.extra['mis_score']:.0f}%（{html.escape(p.extra.get('mis_label', ''))}）\n" + txt
         msgs.append(("<b>錯殺反彈（部位減半）</b>\n" if i == 1 else "") + txt[:3800])
     if watch is not None and len(watch):
         w = ["<b>👀 觀望名單</b>"]

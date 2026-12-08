@@ -66,6 +66,7 @@ class Pick:
     review: Review | None = None
     reasons: list[str] = field(default_factory=list)
     kind: str = "trend"
+    extra: dict = field(default_factory=dict)
 
 
 def evaluate(sid: str, cand: pd.Series, fr: FundamentalReport, rv: Review, flags: list[str]) -> Pick:
@@ -151,10 +152,34 @@ def evaluate_rebound(sid: str, cand: pd.Series, fr: FundamentalReport, rv: Revie
         reasons.append(hnote)
     return Pick(sid, str(cand.get("名稱", "")), str(cand["訊號"]), round(total, 1), tech, fund, round(hist, 1),
                 close, min(buy_low, close), buy_high, stop, round_tick(tgt, "up"), hold, rule,
-                rv.knn.best_hold_days if rv.knn else None, flags, fr, rv, reasons, kind="rebound")
+                rv.knn.best_hold_days if rv.knn else None, flags, fr, rv, reasons, kind="rebound",
+                extra={"ret20": float(cand.get("20日漲幅", np.nan)), "rsi": float(cand.get("RSI", np.nan)),
+                       "bias20": float(cand.get("月線乖離", np.nan)), "status": str(cand.get("狀態", ""))})
 
 
 REBOUND_MIN_SCORE, REBOUND_MAX = 60.0, 3
+
+
+def mis_kill_score(p: Pick, news_sum: dict | None, market_ret20: float | None) -> tuple[float, str, dict]:
+    """錯殺可能性（0~100）：基本面好、跌得深、而且是跟著大盤跌（不是自己出事）、新聞不偏空、開始止跌。
+    財報 35% + 跌幅 15% + 大盤連動 15% + 新聞 15% + 止跌訊號 20%。"""
+    r20 = p.extra.get("ret20", np.nan)
+    crash = float(np.clip(-r20 * 300, 0, 100)) if pd.notna(r20) else 50.0
+    if market_ret20 is None or pd.isna(market_ret20):
+        mkt = 50.0
+    else:
+        mkt = 100.0 if market_ret20 <= -0.05 else (70.0 if market_ret20 < 0 else 30.0)
+    if news_sum and (news_sum.get("pos", 0) + news_sum.get("neg", 0) + news_sum.get("neu", 0)):
+        news_pt = float(np.clip(80 + 10 * (news_sum["pos"] - news_sum["neg"]) - 15 * max(0, news_sum["neg"] - news_sum["pos"]), 0, 100))
+    else:
+        news_pt = 70.0
+    rev = (50.0 if "止跌" in p.signals else 0.0) + (50.0 if "回補" in p.signals else 0.0)
+    parts = {"財報": p.fund, "跌幅": crash, "大盤連動": mkt, "新聞": news_pt, "止跌訊號": rev}
+    score = 0.35 * p.fund + 0.15 * crash + 0.15 * mkt + 0.15 * news_pt + 0.20 * rev
+    if p.fund < 50:  # 財報本身不好，比較像公司自己出問題，不算錯殺
+        score = min(score, 50.0)
+    label = "高" if score >= 75 else ("中" if score >= 60 else "低")
+    return round(float(score), 1), label, parts
 
 
 def choose_rebound(picks: list[Pick]) -> tuple[list[Pick], list[Pick]]:

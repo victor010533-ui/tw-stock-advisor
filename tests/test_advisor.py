@@ -245,3 +245,29 @@ def test_clean_secret():
     from twbot.data.finmind import _clean_secret
     assert _clean_secret('  "abc.DEF-1"\n', "X") == "abc.DEF-1"
     assert _clean_secret("Secret：abc", "X") == ""
+
+
+def test_news_dedupe_and_summary():
+    from twbot.advisor import news
+    items = [
+        {"date": "2026-12-08 09:00", "title": "技嘉AI伺服器接單強勁 營收創新高", "source": "鉅亨網", "link": "a", "tone": "利多"},
+        {"date": "2026-12-08 10:00", "title": "技嘉AI伺服器接單強勁，營收創新高 - Yahoo股市", "source": "Yahoo股市", "link": "b", "tone": "利多"},
+        {"date": "2026-12-07 10:00", "title": "外資賣超技嘉 股價重挫", "source": "FinMind", "link": "c", "tone": "利空"},
+    ]
+    d = news.dedupe(items)
+    assert len(d) == 2 and d[0]["count"] == 2 and set(d[0]["sources"]) == {"鉅亨網", "Yahoo股市"}
+    s = news.summarize(d)
+    assert s["pos"] == 1 and s["neg"] == 1 and "2 則不重複" in s["text"]
+    assert news._clean("a&#10;<b>b</b>") == "a b"
+    assert news._short("材料-KY") == "材料"
+
+
+def test_mis_kill_score():
+    from twbot.advisor.analyst import Pick, mis_kill_score
+    p = Pick("2376", "技嘉", "超跌、止跌紅K、法人回補", 65, 60, 80, 60, 100, 98, 101, 94, 110, 10, "", None, [],
+             kind="rebound", extra={"ret20": -0.2})
+    sc, lab, parts = mis_kill_score(p, {"pos": 1, "neg": 0, "neu": 2}, -0.08)
+    assert lab == "高" and sc >= 75 and parts["大盤連動"] == 100
+    p.fund = 40
+    sc2, lab2, _ = mis_kill_score(p, None, -0.08)
+    assert sc2 <= 50 and lab2 == "低"

@@ -170,14 +170,23 @@ def main():
     print(f"\n報告：{path}；FinMind 請求 {client.n_requests} 次；耗時 {time.time() - t0:.0f} 秒")
 
     print("== 10. 新聞與詳細網頁 ==")
-    news_map = {}
-    for p in chosen + rb_chosen:
+    news_map, news_sum = {}, {}
+    for p in chosen + rb_chosen + rb_rest:
         try:
-            news_map[p.stock_id] = news.recent_news(client, p.stock_id, asof)
-            print(f"  {p.stock_id} {news.tone_summary(news_map[p.stock_id])}")
+            news_map[p.stock_id] = news.recent_news(client, p.stock_id, asof, name=p.name)
         except RuntimeError as e:
             print(f"  {p.stock_id} 新聞失敗：{e}")
-    page = html_report.build_html(asof, regime, chosen, rest, rb_chosen, rb_rest, wl, news_map, len(cands), len(rb))
+            news_map[p.stock_id] = []
+        news_sum[p.stock_id] = news.summarize(news_map[p.stock_id])
+        print(f"  {p.stock_id} {news_sum[p.stock_id]['text']}")
+    m = mkt[mkt.index <= pd.Timestamp(asof)]
+    mkt_ret20 = float(m.iloc[-1] / m.iloc[-21] - 1) if len(m) > 21 else None
+    for p in rb_chosen + rb_rest:
+        sc, lab, parts = analyst.mis_kill_score(p, news_sum.get(p.stock_id), mkt_ret20)
+        p.extra.update(mis_score=sc, mis_label=lab, mis_parts=parts)
+        print(f"  {p.stock_id} {p.name} 錯殺可能性 {sc:.0f}（{lab}）")
+    page = html_report.build_html(asof, regime, chosen, rest, rb_chosen, rb_rest, wl, news_map, len(cands), len(rb),
+                                  news_sum=news_sum)
     page_path = html_report.write_site(ROOT / "site", asof, page)
     base = os.environ.get("PAGES_URL", "").strip().rstrip("/") if os.environ.get("PAGES_TOKEN") else ""
     page_url = f"{base}/{page_path.name}" if base else ""
