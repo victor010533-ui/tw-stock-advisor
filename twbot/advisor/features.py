@@ -98,4 +98,27 @@ def signals_from_features(df: pd.DataFrame, f: pd.DataFrame) -> pd.DataFrame:
     return s.fillna(False).astype(bool)
 
 
+def rebound_signals(df: pd.DataFrame, f: pd.DataFrame) -> pd.DataFrame:
+    """錯殺反彈訊號：
+    超跌：20 日跌 ≥15% 或 5 日跌 ≥8%，且 RSI14 < 32、月線乖離 < -8%
+    止跌：近 3 日內曾超跌，今天收紅 K 且（收盤站上昨日高點，或下影線 ≥ 實體 2 倍）
+    法人回補：近 3 日內曾超跌，外資＋投信今天轉為買超（前 3 日合計為賣超）
+    """
+    c, o, h, l = df["close"], df["open"], df["high"], df["low"]
+    s = pd.DataFrame(index=df.index)
+    over = ((f["ret20"] <= -0.15) | (f["ret5"] <= -0.08)) & (f["rsi14"] < 0.32) & (f["bias20"] < -0.08)
+    recent = over.fillna(False).astype(int).rolling(3, min_periods=1).max().astype(bool)
+    body = (c - o).abs()
+    lower_shadow = pd.concat([c, o], axis=1).min(axis=1) - l
+    red = (c > o) & (f["day_ret"] > 0)
+    s["超跌"] = over
+    s["止跌紅K"] = recent & red & ((c > h.shift(1)) | (lower_shadow >= 2 * body.clip(lower=c * 0.002)))
+    if {"foreign_net", "trust_net"} <= set(df.columns):
+        smart = df["foreign_net"].fillna(0) + df["trust_net"].fillna(0)
+        s["法人回補"] = recent & (smart > 0) & (smart.shift(1).rolling(3).sum() < 0)
+    return s.fillna(False).astype(bool)
+
+
+REBOUND_POINTS = {"止跌紅K": 35, "法人回補": 25, "超跌": 15}
+
 SIGNAL_POINTS = {"量增突破": 30, "法人連買": 25, "投信認養": 20, "多頭排列": 15, "回測月線": 15, "營收成長": 15}

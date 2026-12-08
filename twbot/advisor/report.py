@@ -19,7 +19,8 @@ def _pct(x, d=0):
 
 
 def pick_block(p: Pick, i: int) -> list[str]:
-    L = [f"### {i}. {p.stock_id} {p.name}　總分 {p.total:.0f}",
+    tag = "🔄 " if p.kind == "rebound" else ""
+    L = [f"### {tag}{i}. {p.stock_id} {p.name}　總分 {p.total:.0f}",
          f"技術 {p.tech:.0f}｜財報 {p.fund:.0f}｜歷史 {p.hist:.0f}　訊號：{p.signals}",
          f"- 收盤 {p.close:.2f}；建議進場區 **{p.buy_low:g} ~ {p.buy_high:g}**（開盤高於上緣不追）",
          f"- 停損 **{p.stop:g}**（{p.stop / p.close - 1:+.1%}）；目標 {p.target:g}（{p.target / p.close - 1:+.1%}）；最長持有 {p.hold_days} 個交易日" + (f"（歷史平均報酬高點約第 {p.peak_day} 日）" if p.peak_day else ""),
@@ -37,7 +38,9 @@ def pick_block(p: Pick, i: int) -> list[str]:
             L.append(f"- 20 日內最大回檔中位數 {a['MAE20'].median():+.1%}、最大漲幅中位數 {a['MFE20'].median():+.1%}")
     if rv is not None and rv.same_signal is not None and rv.same_signal.n and "持有20日" in rv.same_signal.horizon_stats.index:
         h = rv.same_signal.horizon_stats.loc["持有20日"]
-        L.append(f"- 歷史同訊號 {rv.same_signal.n} 次：20 日勝率 {h['勝率']:.0%}、平均 {h['平均報酬']:+.1%}")
+        name = "歷史超跌" if p.kind == "rebound" else "歷史同訊號"
+        h10 = rv.same_signal.horizon_stats.loc["持有10日"] if "持有10日" in rv.same_signal.horizon_stats.index else h
+        L.append(f"- {name} {rv.same_signal.n} 次：10 日勝率 {h10['勝率']:.0%}、平均 {h10['平均報酬']:+.1%}；20 日勝率 {h['勝率']:.0%}、平均 {h['平均報酬']:+.1%}")
     if rv is not None and rv.strategy_stats:
         for name, st in rv.strategy_stats.items():
             if "勝率" in st:
@@ -52,7 +55,9 @@ def pick_block(p: Pick, i: int) -> list[str]:
 
 
 def build_markdown(day: date, regime: Regime, chosen: list[Pick], rest: list[Pick],
-                   scan_df: pd.DataFrame, excluded_note: str = "") -> str:
+                   scan_df: pd.DataFrame, excluded_note: str = "", rebound_chosen: list[Pick] | None = None,
+                   rebound_rest: list[Pick] | None = None, n_rebound_scan: int = 0,
+                   watch_lines: list[str] | None = None) -> str:
     L = [f"# 台股每日觀察報告 {day:%Y-%m-%d}", "",
          f"**大盤：{regime.line()}** → 今天最多推薦 {regime.max_picks} 檔，總分門檻 {regime.min_score:.0f}", ""]
     if regime.label == "空頭":
@@ -68,11 +73,26 @@ def build_markdown(day: date, regime: Regime, chosen: list[Pick], rest: list[Pic
         for p in rest[:10]:
             L.append(f"| {p.stock_id} | {p.name} | {p.total:.0f} | {p.tech:.0f} | {p.fund:.0f} | {p.hist:.0f} | {p.signals} |")
         L.append("")
+    rebound_chosen, rebound_rest = rebound_chosen or [], rebound_rest or []
+    L += ["## 🔄 錯殺反彈（不受大盤限制，短線搶反彈）", "",
+          f"全市場超跌股 {n_rebound_scan} 檔，條件：財報不差、近 3 日超跌、出現止跌紅K或法人回補、反彈總分 ≥ 60。"
+          "搶反彈建議部位減半、嚴守停損。", ""]
+    if not rebound_chosen:
+        L += ["今天沒有符合條件的反彈股。", ""]
+    for i, p in enumerate(rebound_chosen, 1):
+        L += pick_block(p, i) + [""]
+    if rebound_rest:
+        L += ["| 代號 | 名稱 | 反彈分 | 財報 | 歷史 | 訊號 |", "|---|---|---|---|---|---|"]
+        for p in rebound_rest[:8]:
+            L.append(f"| {p.stock_id} | {p.name} | {p.total:.0f} | {p.fund:.0f} | {p.hist:.0f} | {p.signals} |")
+        L.append("")
+    L += watch_lines or []
     L += ["---", DISCLAIMER]
     return "\n".join(L)
 
 
-def build_telegram(day: date, regime: Regime, chosen: list[Pick], n_scan: int) -> list[str]:
+def build_telegram(day: date, regime: Regime, chosen: list[Pick], n_scan: int,
+                   rebound_chosen: list[Pick] | None = None, watch: pd.DataFrame | None = None) -> list[str]:
     """Telegram HTML 訊息，每則 < 4000 字。"""
     head = [f"<b>📈 台股每日觀察 {day:%m/%d}</b>",
             f"大盤：{html.escape(regime.line())}",
@@ -85,6 +105,16 @@ def build_telegram(day: date, regime: Regime, chosen: list[Pick], n_scan: int) -
         txt = "\n".join(html.escape(x.replace("**", "").replace("### ", "")) for x in lines)
         txt = txt.replace(html.escape(f"{i}. {p.stock_id} {p.name}"), f"<b>{i}. {p.stock_id} {html.escape(p.name)}</b>", 1)
         msgs.append(txt[:3900])
+    for i, p in enumerate(rebound_chosen or [], 1):
+        lines = pick_block(p, i)
+        txt = "\n".join(html.escape(x.replace("**", "").replace("### ", "")) for x in lines)
+        msgs.append(("<b>錯殺反彈（部位減半）</b>\n" if i == 1 else "") + txt[:3800])
+    if watch is not None and len(watch):
+        w = ["<b>👀 觀望名單</b>"]
+        for _, r in watch.head(10).iterrows():
+            kind = "反彈" if r["kind"] == "rebound" else "順勢"
+            w.append(html.escape(f"{r['stock_id']} {r['name']}（{kind}，{float(r['last_score']):.0f} 分，第 {int(r['days'])} 天）：{r['missing']}"))
+        msgs.append("\n".join(w))
     msgs.append(f"<i>{html.escape(DISCLAIMER)}</i>")
     return msgs
 

@@ -16,7 +16,7 @@ from ..data.finmind import FinMindClient
 from ..data.loader import load_price, load_stock
 from ..strategies import InstitutionalFollow, VolumeBreakout
 from . import similarity as sim
-from .features import compute_features, signals_from_features
+from .features import compute_features, rebound_signals, signals_from_features
 
 HISTORY_START = "2012-01-01"
 
@@ -47,7 +47,9 @@ def market_close(client: FinMindClient, end: str) -> pd.Series:
 
 
 def review(client: FinMindClient, sid: str, end: str, today_signals: list[str] | None = None,
-           revenue_yoy: pd.Series | None = None, k: int = 40, run_strategies: bool = True) -> Review:
+           revenue_yoy: pd.Series | None = None, k: int = 40, run_strategies: bool = True,
+           kind: str = "trend") -> Review:
+    """kind='trend'：順勢觀察股；kind='rebound'：錯殺反彈（同訊號改比對歷史上的超跌日）。"""
     try:
         df = load_stock(client, sid, HISTORY_START, end)
     except Exception as e:  # noqa: BLE001
@@ -59,14 +61,17 @@ def review(client: FinMindClient, sid: str, end: str, today_signals: list[str] |
     mkt = market_close(client, end)
     f = compute_features(df, market=mkt if len(mkt) else None, revenue_yoy=revenue_yoy)
     asof = f.index[-1]
-    knn = sim.analyze(df, f, asof, sid, k=k, mode="knn")
+    grid = (5, 10, 20) if kind == "rebound" else sim.HOLD_GRID
+    knn = sim.analyze(df, f, asof, sid, k=k, mode="knn", hold_grid=grid)
 
     same = None
-    sigs = signals_from_features(df, f)
-    use = [s for s in (today_signals or []) if s in sigs.columns]
+    sigs = rebound_signals(df, f) if kind == "rebound" else signals_from_features(df, f)
+    use = ["超跌"] if kind == "rebound" else [s for s in (today_signals or []) if s in sigs.columns]
+    if kind == "rebound":
+        run_strategies = False
     if use:
         mask = sigs[use].any(axis=1)
-        same = sim.analyze(df, f, asof, sid, k=60, mode="signal", signal_mask=mask)
+        same = sim.analyze(df, f, asof, sid, k=60, mode="signal", signal_mask=mask, hold_grid=grid)
 
     strat = {}
     if run_strategies:

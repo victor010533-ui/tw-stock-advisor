@@ -40,6 +40,8 @@ python scripts/similar_case.py 3231 --signal 量增突破
 | 財報員 | `twbot/advisor/fundamentals.py` | 月營收年增、近 3 月、創 12 月新高；近四季 EPS、毛利率年變化、營益率、負債比、流動比、營業現金流 → 0~100 分 | FinMind 個股 |
 | 回顧員 | `twbot/advisor/reviewer.py` | 相似情境回測 + 同訊號回測 + 既有策略引擎回測 | FinMind 個股（2012 起，自行還原權息） |
 | 分析師 | `twbot/advisor/analyst.py` | 總分 = 技術 35% + 財報 25% + 歷史 40% − 風險扣分；給進場區間、停損、目標、最長持有 | — |
+| 錯殺反彈 | `scanner.scan_rebound`、`analyst.evaluate_rebound` | 不受大盤限制：近 3 日超跌（20 日跌 ≥15% 或 5 日跌 ≥8%、RSI<32、月線乖離 <-8%）＋止跌紅K或法人回補＋月營收不衰退；總分 = 技術 25% + 財報 35% + 歷史 40%（看 10 日），≥60 最多 3 檔；停損放近 10 日低點下方、目標回月線、持有 ≤20 日 | 同上 |
+| 觀望名單 | `twbot/advisor/watchlist.py` | 差門檻 10 分內的順勢股、反彈分 ≥50 的超跌股留在 `history/watchlist.csv` 最多 15 天，每天寫出「還差什麼」，達標升級、跌破停損或 5 天沒再入選就移出 | — |
 | 報告 | `twbot/advisor/report.py` | `reports/daily/日期.md`、Telegram 推播；推薦紀錄寫到 `history/picks_log.csv`（之後做績效檢討） | — |
 
 ### 相似情境回測怎麼算（`twbot/advisor/similarity.py`）

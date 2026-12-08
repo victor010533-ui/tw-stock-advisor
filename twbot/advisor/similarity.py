@@ -23,7 +23,7 @@ ROUND_TRIP_COST = 0.001425 * 2 + 0.003 + 0.002   # 手續費×2 + 證交稅 + �
 HORIZONS = (5, 10, 20, 40, 60)
 STOP_GRID = (0.05, 0.07, 0.10)
 TAKE_GRID = (0.08, 0.12, 0.20, None)
-HOLD_GRID = (10, 20, 40, 60)
+HOLD_GRID = (5, 10, 20, 40, 60)
 
 
 @dataclass
@@ -143,7 +143,7 @@ def _stats(r: pd.Series) -> dict:
 
 def analyze(df: pd.DataFrame, features: pd.DataFrame, asof: pd.Timestamp | None = None,
             stock_id: str = "", k: int = 40, mode: str = "knn", signal_mask: pd.Series | None = None,
-            min_samples: int = 12, cluster_gap: int = 10) -> SimilarityResult:
+            min_samples: int = 12, cluster_gap: int = 10, hold_grid: tuple = HOLD_GRID) -> SimilarityResult:
     """mode='knn'：最相似的 k 個時點；mode='signal'：歷史上同訊號的時點（依相似度排序取前 k）。"""
     asof = asof or features.index[-1]
     mask = signal_mask if mode == "signal" else None
@@ -165,7 +165,7 @@ def analyze(df: pd.DataFrame, features: pd.DataFrame, asof: pd.Timestamp | None 
     # 平均報酬曲線 → 最佳持有天數（3 日平滑）
     best_hold = None
     if len(paths) >= min_samples:
-        curve = pd.DataFrame({d: p["close"] for d, p in paths.items()}).mean(axis=1)
+        curve = pd.DataFrame({d: p["close"] for d, p in paths.items()}).mean(axis=1).iloc[:max(hold_grid)]
         curve = curve.rolling(3, min_periods=1, center=True).mean()
         best_hold = int(curve.idxmax()) + 1
 
@@ -174,7 +174,7 @@ def analyze(df: pd.DataFrame, features: pd.DataFrame, asof: pd.Timestamp | None 
     if len(paths) >= min_samples:
         for s in STOP_GRID:
             for t in TAKE_GRID:
-                for hmax in HOLD_GRID:
+                for hmax in hold_grid:
                     rule = ExitRule(s, t, hmax)
                     res = [simulate_rule(p, rule) for p in paths.values()]
                     r = pd.Series([x[0] for x in res])

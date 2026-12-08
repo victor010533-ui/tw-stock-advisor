@@ -21,9 +21,9 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from twbot.advisor import analyst, fundamentals, report, reviewer, risk  # noqa: E402
+from twbot.advisor import analyst, fundamentals, report, reviewer, risk, watchlist  # noqa: E402
 from twbot.advisor.regime import judge  # noqa: E402
-from twbot.advisor.scanner import breadth, scan  # noqa: E402
+from twbot.advisor.scanner import breadth, scan, scan_rebound  # noqa: E402
 from twbot.data.finmind import FinMindClient  # noqa: E402
 from twbot.market.exchange import Exchange  # noqa: E402
 from twbot.market.store import MarketStore  # noqa: E402
@@ -34,6 +34,7 @@ def parse_args():
     p.add_argument("--date", default=None, help="分析日（預設為資料中最新交易日）")
     p.add_argument("--scan-top", type=int, default=30, help="掃盤員挑出的候選數")
     p.add_argument("--deep", type=int, default=12, help="深入做歷史回顧的檔數（越多越耗 FinMind 額度）")
+    p.add_argument("--rebound-deep", type=int, default=6, help="錯殺反彈深入回顧檔數")
     p.add_argument("--min-value", type=float, default=5e7, help="20 日均成交值門檻（元）")
     p.add_argument("--backfill", type=int, default=90, help="全市場資料第一次回補天數")
     p.add_argument("--skip-update", action="store_true")
@@ -119,24 +120,63 @@ def main():
 
     print("== 7. 分析師挑選 ==")
     chosen, rest = analyst.choose(picks, regime)
+
+    print("== 8. 錯殺反彈 ==")
+    rb = scan_rebound(panel, revenue, excluded=disposal, min_avg_value=a.min_value,
+                      market_close=mkt if len(mkt) else None)
+    rb_picks = []
+    if not rb.empty:
+        print(rb[["名稱", "收盤", "20日漲幅", "RSI", "訊號", "技術分數"]].to_string())
+        for sid in rb.index:
+            if sid not in funds:
+                try:
+                    funds[sid] = fundamentals.analyze(client, sid, str(asof))
+                except RuntimeError as e:
+                    print(f"  {sid} 財報失敗：{e}")
+                    if "402" in str(e):
+                        break
+        order = sorted(rb.index, key=lambda s: 0.4 * rb.loc[s, "技術分數"] + 0.6 * (funds[s].score if s in funds else 50),
+                       reverse=True)
+        for sid in order[:a.rebound_deep]:
+            row, fr = rb.loc[sid], funds.get(sid)
+            try:
+                rv = reviewer.review(client, sid, str(asof), revenue_yoy=fr.revenue_yoy_series if fr else None,
+                                     kind="rebound")
+            except RuntimeError as e:
+                print(f"  {sid} 回顧失敗：{e}")
+                if "402" in str(e):
+                    break
+                continue
+            p = analyst.evaluate_rebound(sid, row, fr, rv, risk.flags_for(sid, row, notices, exdiv, asof))
+            print(f"  {sid} {p.name} 反彈分 {p.total:.0f}（技術 {p.tech:.0f} 財報 {p.fund:.0f} 歷史 {p.hist:.0f}）{p.signals}")
+            rb_picks.append(p)
+    rb_chosen, rb_rest = analyst.choose_rebound(rb_picks)
+
+    print("== 9. 觀望名單 ==")
+    wl_path = ROOT / "history" / "watchlist.csv"
+    wl, wl_events = watchlist.update(watchlist.load(wl_path), asof, regime, chosen, rest, rb_chosen, rb_rest)
+    watchlist.save(wl, wl_path)
+
     md = report.build_markdown(asof, regime, chosen, rest, cands,
-                               excluded_note=f"（已排除處置股 {len(disposal)} 檔）" if disposal else "")
+                               excluded_note=f"（已排除處置股 {len(disposal)} 檔）" if disposal else "",
+                               rebound_chosen=rb_chosen, rebound_rest=rb_rest, n_rebound_scan=len(rb),
+                               watch_lines=watchlist.markdown(wl, wl_events))
     path = out / f"{asof:%Y-%m-%d}.md"
     path.write_text(md, encoding="utf-8")
     (out / "latest.md").write_text(md, encoding="utf-8")
-    log_picks(ROOT / "history" / "picks_log.csv", asof, chosen, regime.label)
+    log_picks(ROOT / "history" / "picks_log.csv", asof, chosen + rb_chosen, regime.label)
     print(md)
     print(f"\n報告：{path}；FinMind 請求 {client.n_requests} 次；耗時 {time.time() - t0:.0f} 秒")
 
     if not a.no_telegram:
-        report.send_telegram(report.build_telegram(asof, regime, chosen, len(cands)))
+        report.send_telegram(report.build_telegram(asof, regime, chosen, len(cands), rb_chosen, wl))
 
 
 def log_picks(path: Path, day, chosen, regime_label: str):
     """記錄每天的推薦，之後做「績效檢討」用。"""
     rows = [{"date": f"{day}", "stock_id": p.stock_id, "name": p.name, "total": p.total, "close": p.close,
              "buy_high": p.buy_high, "stop": p.stop, "target": p.target, "hold_days": p.hold_days,
-             "signals": p.signals, "regime": regime_label} for p in chosen]
+             "signals": p.signals, "regime": regime_label, "kind": p.kind} for p in chosen]
     if not rows:
         return
     path.parent.mkdir(parents=True, exist_ok=True)

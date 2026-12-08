@@ -198,3 +198,44 @@ def test_finmind_incremental_tail(tmp_path, monkeypatch):
     c.fetch("TaiwanStockMonthRevenue", "2330", "2025-01-01", "2026-07-31", max_age_days=3)
     c.fetch("TaiwanStockMonthRevenue", "2330", "2025-01-01", "2026-07-31", max_age_days=3)
     assert len(calls) == 3                      # 財報類在有效期內用快取
+
+
+def test_rebound_signals_detect_crash_and_reversal():
+    from twbot.advisor.features import rebound_signals
+    d = make_stock(11, n=300)
+    k = np.r_[np.ones(len(d) - 9), np.linspace(0.97, 0.78, 8), 0.78]
+    for c in ["open", "high", "low", "close"]:
+        d[c] = d[c] * k
+    prev = d["close"].iloc[-2]
+    d.iloc[-1, d.columns.get_loc("open")] = prev * 0.99
+    d.iloc[-1, d.columns.get_loc("close")] = prev * 1.04
+    d.iloc[-1, d.columns.get_loc("high")] = prev * 1.05
+    d.iloc[-1, d.columns.get_loc("low")] = prev * 0.98
+    s = rebound_signals(d, compute_features(d))
+    assert s["超跌"].iloc[-4:-1].any()
+    assert s["止跌紅K"].iloc[-1]
+    assert not s["止跌紅K"].iloc[:-20].all()
+
+
+def _pick(sid, total, kind="trend", close=100.0, signals="量增突破"):
+    return analyst.Pick(sid, f"股{sid}", signals, total, 50, 60, 50, close, 99, 101, 93, 110, 20, "x", kind=kind)
+
+
+def test_watchlist_add_promote_expire():
+    from datetime import date, timedelta
+    from twbot.advisor import watchlist as w
+    from twbot.advisor.regime import Regime, REGIMES
+    reg = Regime("空頭", **REGIMES["空頭"], note="")
+    wl = w.load(__import__("pathlib").Path("/nonexistent.csv"))
+    wl, ev = w.update(wl, date(2026, 12, 1), reg, [], [_pick("1111", 66), _pick("2222", 40)], [], [_pick("3333", 52, "rebound", signals="超跌")])
+    assert set(wl["stock_id"]) == {"1111", "3333"}
+    assert "盤整門檻" in wl.set_index("stock_id").loc["1111", "missing"]
+    wl, ev = w.update(wl, date(2026, 12, 2), reg, [_pick("1111", 75)], [], [], [_pick("3333", 50, "rebound", close=80.0, signals="超跌")])
+    assert "1111" not in set(wl["stock_id"]) and any(e["event"] == "升級為觀察股" for e in ev)
+    assert "3333" not in set(wl["stock_id"]) and any("停損" in e["event"] for e in ev)   # 跌破停損移出、當天不再加回
+    wl, ev = w.update(wl, date(2026, 12, 3), reg, [], [_pick("4444", 65)], [], [])
+    assert list(wl["stock_id"]) == ["4444"]
+    d = date(2026, 12, 4)
+    for i in range(6):     # 不再出現在候選 → 滿 5 天移出
+        wl, ev = w.update(wl, d + timedelta(days=i), reg, [], [], [], [])
+    assert wl.empty
