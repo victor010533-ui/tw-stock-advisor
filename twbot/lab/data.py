@@ -4,13 +4,15 @@
   注意：用「現在」流動性選池有倖存者偏差，報告會拿「同股票池隨機進場」當基準來扣除這個偏差。
 - 還原股價：FinMind TaiwanStockPrice 的 spread（漲跌價差）是相對「參考價」，
   所以除權息日 (close - spread) / 前收 就是調整因子，不用另外抓除權息資料（省額度）。
-- 每檔 3 個請求（股價、法人、融資），額度用完（402）會等 10 分鐘；超過時間預算就停，下次接著抓。
+- 每檔 4 個請求（股價、法人、融資、除權息）；每小時最多 150 次、台灣時間 20:50～22:40 暫停，避免搶走每日報告的額度。
 """
 from __future__ import annotations
 
+import os
 import re
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import numpy as np
@@ -22,6 +24,7 @@ from ..data.loader import tidy_inst, tidy_margin
 
 COLS = ["open", "high", "low", "close", "volume", "value", "spread",
         "foreign_net", "trust_net", "dealer_net", "margin_balance"]
+TPE = ZoneInfo("Asia/Taipei")
 COMMON_RE = re.compile(r"^[1-9]\d{3}$")
 
 
@@ -37,10 +40,36 @@ class LabData:
         self.deadline = deadline
         self.n_events = 0
         self.event_log: list[pd.DataFrame] = []
+        self._stamps: list[float] = []
 
-    # ---------- FinMind 請求（402 等待、時間預算） ----------
+    # ---------- FinMind 請求（限速、避開每日報告時段、402 等待、時間預算） ----------
+    # 和每日觀察股、歷史重播回測共用同一個 FINMIND_TOKEN（每小時 600 次）：
+    # 這裡每小時最多 MAX_PER_HOUR 次，且台灣時間 20:50～22:40 暫停（讓 21:30 的每日報告先用）。
+    MAX_PER_HOUR = int(os.environ.get("LAB_MAX_PER_HOUR", "150"))
+    QUIET = ((20, 50), (22, 40))
+
+    def _throttle(self):
+        while True:
+            now = datetime.now(TPE)
+            hm = (now.hour, now.minute)
+            if self.QUIET[0] <= hm < self.QUIET[1]:
+                end = now.replace(hour=self.QUIET[1][0], minute=self.QUIET[1][1], second=0, microsecond=0)
+                wait = (end - now).total_seconds()
+            else:
+                t = time.time()
+                self._stamps = [x for x in self._stamps if t - x < 3600]
+                if len(self._stamps) < self.MAX_PER_HOUR:
+                    self._stamps.append(t)
+                    return
+                wait = 3600 - (t - self._stamps[0]) + 1
+            if self.deadline and time.time() + wait > self.deadline:
+                raise OutOfTime()
+            print(f"  FinMind 限速／避開每日報告時段，等 {wait / 60:.0f} 分鐘…", flush=True)
+            time.sleep(min(wait, 600))
+
     def _req(self, dataset: str, sid: str, start: str, end: str) -> pd.DataFrame:
         for _ in range(12):
+            self._throttle()
             if self.deadline and time.time() > self.deadline:
                 raise OutOfTime()
             try:
