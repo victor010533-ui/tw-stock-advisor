@@ -4,6 +4,7 @@ data_cache/
 data_store/
 reports/*
 !reports/daily/
+!reports/strategy_lab/
 reports_raw_prices/
 probe/
 .env

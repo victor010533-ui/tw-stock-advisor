@@ -313,6 +313,17 @@ def main(argv=None):
     taiex_p = Path(args.lab_dir) / "TAIEX.csv"
     taiex = pd.read_csv(taiex_p, parse_dates=["date"]).set_index("date")["close"] if taiex_p.exists() else pd.Series(dtype=float)
     data = load_all(lab, uni)
+    if lab.event_log:
+        evl = pd.concat(lab.event_log, ignore_index=True)
+        evl.to_csv(out / "adjust_events.csv.gz", index=False)
+        per = evl.groupby("sid").size()
+        gapd = (pd.to_datetime(evl["date"]) - pd.to_datetime(evl["prev_date"])).dt.days
+        print("調整事件診斷：每檔次數分位數", per.quantile([.1, .5, .9, 1]).to_dict(),
+              "因子分位數", evl["factor"].quantile([.01, .1, .5, .9, .99]).round(4).to_dict(),
+              "因子>1 的比例", round(float((evl["factor"] > 1).mean()), 3),
+              "前一筆間隔>4天的比例", round(float((gapd > 4).mean()), 3), flush=True)
+        for sid in ["2330", "2317", "2454"]:
+            print(evl[evl["sid"] == sid].tail(12).to_string(), flush=True)
     if not data:
         print("沒有資料可回測")
         return 1

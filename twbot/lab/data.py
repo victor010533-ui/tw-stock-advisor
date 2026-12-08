@@ -36,6 +36,7 @@ class LabData:
         self.client = client
         self.deadline = deadline
         self.n_events = 0
+        self.event_log: list[pd.DataFrame] = []
 
     # ---------- FinMind 請求（402 等待、時間預算） ----------
     def _req(self, dataset: str, sid: str, start: str, end: str) -> pd.DataFrame:
@@ -148,6 +149,12 @@ class LabData:
         ev = f[(f - 1).abs() > 0.002].dropna()
         ev = ev[(ev > 0.3) & (ev < 1.5)]
         self.n_events += len(ev)
+        if len(ev):
+            self.event_log.append(pd.DataFrame({"sid": sid, "date": ev.index, "factor": ev.values,
+                                                "close": df["close"].reindex(ev.index).values,
+                                                "spread": df["spread"].reindex(ev.index).values,
+                                                "prev_close": prev.reindex(ev.index).values,
+                                                "prev_date": pd.Series(df.index, index=df.index).shift(1).reindex(ev.index).values}))
         events = pd.DataFrame({"factor": ev, "share_event": ev < 0.9})
         price = df[["open", "high", "low", "close", "volume", "value"]]
         adj = apply_adjustment(price, events, sid, verbose=False)
