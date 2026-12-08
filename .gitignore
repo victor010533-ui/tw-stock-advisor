@@ -7,3 +7,4 @@ reports/*
 reports_raw_prices/
 probe/
 .env
+site/

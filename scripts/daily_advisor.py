@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from datetime import date
@@ -21,7 +22,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from twbot.advisor import analyst, fundamentals, report, reviewer, risk, watchlist  # noqa: E402
+from twbot.advisor import analyst, fundamentals, html_report, news, report, reviewer, risk, watchlist  # noqa: E402
 from twbot.advisor.regime import judge  # noqa: E402
 from twbot.advisor.scanner import breadth, scan, scan_rebound  # noqa: E402
 from twbot.data.finmind import FinMindClient  # noqa: E402
@@ -168,8 +169,22 @@ def main():
     print(md)
     print(f"\n報告：{path}；FinMind 請求 {client.n_requests} 次；耗時 {time.time() - t0:.0f} 秒")
 
+    print("== 10. 新聞與詳細網頁 ==")
+    news_map = {}
+    for p in chosen + rb_chosen:
+        try:
+            news_map[p.stock_id] = news.recent_news(client, p.stock_id, asof)
+            print(f"  {p.stock_id} {news.tone_summary(news_map[p.stock_id])}")
+        except RuntimeError as e:
+            print(f"  {p.stock_id} 新聞失敗：{e}")
+    page = html_report.build_html(asof, regime, chosen, rest, rb_chosen, rb_rest, wl, news_map, len(cands), len(rb))
+    page_path = html_report.write_site(ROOT / "site", asof, page)
+    base = os.environ.get("PAGES_URL", "").strip().rstrip("/") if os.environ.get("PAGES_TOKEN") else ""
+    page_url = f"{base}/{page_path.name}" if base else ""
+    print(f"網頁：{page_path}  {page_url}")
+
     if not a.no_telegram:
-        report.send_telegram(report.build_telegram(asof, regime, chosen, len(cands), rb_chosen, wl))
+        report.send_telegram(report.build_telegram(asof, regime, chosen, len(cands), rb_chosen, wl, page_url))
 
 
 def log_picks(path: Path, day, chosen, regime_label: str):

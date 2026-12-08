@@ -21,6 +21,9 @@ jobs:
       FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      PAGES_TOKEN: ${{ secrets.PAGES_TOKEN }}
+      PAGES_REPO: ${{ github.repository_owner }}/tw-stock-reports
+      PAGES_URL: https://${{ github.repository_owner }}.github.io/tw-stock-reports
     steps:
       - uses: actions/checkout@v4
 
@@ -40,8 +43,23 @@ jobs:
           key: twdata-${{ github.run_id }}
           restore-keys: twdata-
 
+      - name: 先準備網站資料夾（保留歷史頁面，目錄頁才會列出所有日期）
+        if: env.PAGES_TOKEN != ''
+        run: |
+          git clone --depth 1 "https://x-access-token:${PAGES_TOKEN}@github.com/${PAGES_REPO}.git" site || mkdir -p site
+
       - name: 跑每日觀察股
         run: python scripts/daily_advisor.py
+
+      - name: 發布詳細分析網頁（GitHub Pages）
+        if: env.PAGES_TOKEN != ''
+        run: |
+          cd site
+          git config user.name "tw-advisor-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || git commit -m "每日分析 $(date +%F)"
+          git push || echo "網站推送失敗，請確認 PAGES_TOKEN 權限"
 
       - name: 儲存資料快取
         if: always()

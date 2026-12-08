@@ -65,6 +65,24 @@ class FinMindClient:
             path.write_text("")  # 記錄「查過、沒有資料」
         return df
 
+    def fetch_day(self, dataset: str, stock_id: str, day: str) -> pd.DataFrame:
+        """只能一次抓一天的資料集（例如新聞）：不帶 end_date，每天一個快取檔；今天的資料 3 小時後重抓。"""
+        path = self.cache_dir / dataset / stock_id / f"{day}.csv"
+        if path.exists():
+            age_h = (time.time() - path.stat().st_mtime) / 3600
+            if day < pd.Timestamp.today().strftime("%Y-%m-%d") or age_h < 3:
+                try:
+                    return pd.read_csv(path, dtype={"stock_id": str})
+                except pd.errors.EmptyDataError:
+                    return pd.DataFrame()
+        df = self._request(dataset, stock_id, day, None)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if df.empty:
+            path.write_text("")
+        else:
+            df.to_csv(path, index=False)
+        return df
+
     def _request(self, dataset: str, stock_id: str, start: str, end: str | None) -> pd.DataFrame:
         params = {"dataset": dataset, "start_date": start}
         if stock_id:

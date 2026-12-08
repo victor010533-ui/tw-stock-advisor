@@ -92,13 +92,18 @@ def build_markdown(day: date, regime: Regime, chosen: list[Pick], rest: list[Pic
 
 
 def build_telegram(day: date, regime: Regime, chosen: list[Pick], n_scan: int,
-                   rebound_chosen: list[Pick] | None = None, watch: pd.DataFrame | None = None) -> list[str]:
+                   rebound_chosen: list[Pick] | None = None, watch: pd.DataFrame | None = None,
+                   page_url: str = "") -> list[str]:
     """Telegram HTML 訊息，每則 < 4000 字。"""
     head = [f"<b>📈 台股每日觀察 {day:%m/%d}</b>",
             f"大盤：{html.escape(regime.line())}",
             f"全市場候選 {n_scan} 檔 → 觀察股 {len(chosen)} 檔"]
     if not chosen:
         head.append("今天沒有股票達門檻，建議觀望。")
+    if rebound_chosen:
+        head.append(f"錯殺反彈 {len(rebound_chosen)} 檔（見下方）")
+    if page_url:
+        head.append(f'📄 <a href="{html.escape(page_url)}">詳細分析、相似情境與新聞</a>')
     msgs = ["\n".join(head)]
     for i, p in enumerate(chosen, 1):
         lines = pick_block(p, i)
