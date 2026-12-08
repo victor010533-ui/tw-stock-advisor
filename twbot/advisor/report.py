@@ -127,11 +127,13 @@ def send_telegram(messages: list[str], token: str | None = None, chat_id: str | 
         print("未設定 TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID，略過推播")
         return False
     ok = True
-    for m in messages:
-        r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                          data={"chat_id": chat_id, "text": m, "parse_mode": "HTML",
-                                "disable_web_page_preview": "true"}, timeout=30)
-        if r.status_code != 200:
-            ok = False
-            print(f"Telegram 傳送失敗：{r.status_code} {r.text[:200]}")
+    for cid in [c.strip() for c in chat_id.split(",") if c.strip()]:   # 可用逗號分隔多個（個人、群組）
+        for m in messages:
+            r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                              data={"chat_id": cid, "text": m, "parse_mode": "HTML",
+                                    "disable_web_page_preview": "true"}, timeout=30)
+            if r.status_code != 200:
+                ok = False
+                print(f"Telegram 傳送到 {cid} 失敗：{r.status_code} {r.text[:200]}")
+    print(f"Telegram 推播{'完成' if ok else '有失敗'}")
     return ok
