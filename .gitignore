@@ -8,3 +8,4 @@ reports_raw_prices/
 probe/
 .env
 site/
+lab_cache/
