@@ -22,7 +22,8 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from twbot.advisor import replay, report  # noqa: E402
+from twbot.advisor import html_report, replay, report, review_page  # noqa: E402
+import os  # noqa: E402
 from twbot.market.exchange import Exchange  # noqa: E402
 from twbot.market.store import MarketStore  # noqa: E402
 
@@ -154,6 +155,17 @@ def main():
     if st["n"]:
         msg.append(f"\n<b>近 {a.days} 天已出場 {st['n']} 筆</b>：勝率 {st['win']:.0%}、平均 {st['avg']:+.1%}、"
                    f"最好 {st['best']:+.1%}、最差 {st['worst']:+.1%}")
+    def bars_of(sid):
+        return big[big["stock_id"] == sid].set_index("date").sort_index()
+    page = review_page.build(today, latest, exited_today, holding, 0, st, picks.astype({"date": str}), bars_of, a.days)
+    site = ROOT / "site"
+    site.mkdir(parents=True, exist_ok=True)
+    (site / f"review-{tstr}.html").write_text(page, encoding="utf-8")
+    (site / "index.html").write_text(html_report.build_index(site), encoding="utf-8")
+    (site / ".nojekyll").write_text("")
+    base = os.environ.get("PAGES_URL", "").strip().rstrip("/") if os.environ.get("PAGES_TOKEN") else ""
+    if base:
+        msg.append(f'\n📄 <a href="{base}/review-{tstr}.html">每檔每天的開高低收、成交與停損細節</a>')
     msg.append("\n規則：隔天起 3 天內跌到進場區間上緣就買，碰停損／目標就出，持有滿天數收盤出；已扣交易成本。")
     msg.append(f"<i>{html.escape(DISCLAIMER)}</i>")
     text = "\n".join(msg)

@@ -259,10 +259,18 @@ def build_html(day: date, regime: Regime, chosen: list[Pick], rest: list[Pick], 
 
 def build_index(site_dir: Path) -> str:
     pages = sorted((p.stem for p in site_dir.glob("20??-??-??.html")), reverse=True)
-    items = "".join(f'<li><a href="{d}.html">{d}</a></li>' for d in pages)
+    reviews = {p.stem[7:] for p in site_dir.glob("review-20??-??-??.html")}
+    days = sorted(set(pages) | reviews, reverse=True)
+    items = "".join(
+        f'<li>{d}　' + (f'<a href="{d}.html">📈 觀察股</a>' if d in pages else "") +
+        ("　" if d in pages and d in reviews else "") + (f'<a href="review-{d}.html">📋 收盤復盤</a>' if d in reviews else "") + "</li>"
+        for d in days)
+    latest = (f'<a href="{pages[0]}.html">最新觀察股 →</a>' if pages else "") + (
+        f'　<a href="review-{max(reviews)}.html">最新復盤 →</a>' if reviews else "")
     return (f'<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-            f"<title>台股每日觀察</title><style>{CSS}</style></head><body><main><div class='hero'><h1>台股每日觀察</h1><span class='pill'>每個交易日 21:30 更新</span></div>"
-            f'<div class="card"><a href="{pages[0] if pages else ""}.html">最新一期 →</a></div>'
+            f"<title>台股每日觀察</title><style>{CSS}</style></head><body><main><div class='hero'><h1>台股每日觀察</h1>"
+            f"<span class='pill'>觀察股 每個交易日 21:30</span><span class='pill'>收盤復盤 15:05</span></div>"
+            f'<div class="card">{latest}</div>'
             f'<div class="card"><ul>{items}</ul></div><p class="mute">{_e(DISCLAIMER)}</p></main></body></html>')
 
 
