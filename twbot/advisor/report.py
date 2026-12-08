@@ -120,8 +120,9 @@ def build_telegram(day: date, regime: Regime, chosen: list[Pick], n_scan: int,
 
 
 def send_telegram(messages: list[str], token: str | None = None, chat_id: str | None = None) -> bool:
-    token = token or os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat_id = chat_id or os.environ.get("TELEGRAM_CHAT_ID")
+    from ..data.finmind import _clean_secret
+    token = _clean_secret(token or os.environ.get("TELEGRAM_BOT_TOKEN", ""), "TELEGRAM_BOT_TOKEN")
+    chat_id = _clean_secret(chat_id or os.environ.get("TELEGRAM_CHAT_ID", ""), "TELEGRAM_CHAT_ID")
     if not token or not chat_id:
         print("未設定 TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID，略過推播")
         return False

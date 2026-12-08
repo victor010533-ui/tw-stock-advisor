@@ -20,7 +20,7 @@ class FinMindClient:
                  sleep_sec: float = 0.5):
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self.token = token if token is not None else os.environ.get("FINMIND_TOKEN", "")
+        self.token = _clean_secret(token if token is not None else os.environ.get("FINMIND_TOKEN", ""), "FINMIND_TOKEN")
         self.sleep_sec = sleep_sec
         self.session = requests.Session()
         self.n_requests = 0
@@ -92,6 +92,16 @@ class FinMindClient:
         self.n_requests += 1
         time.sleep(self.sleep_sec)
         return df
+
+
+def _clean_secret(v: str, name: str) -> str:
+    """去掉貼上時多出的空白、引號；含中文或全形字元時提醒並改用無 token（避免整個程式當掉）。"""
+    v = (v or "").strip().strip('"').strip("'").strip()
+    if v and not v.isascii():
+        bad = sorted({c for c in v if not c.isascii()})[:5]
+        print(f"⚠️ {name} 含有非英數字元 {bad}（可能多貼了文字），先改用無 token 模式。請重新設定這個 Secret。")
+        return ""
+    return v
 
 
 def _between(df: pd.DataFrame, start: str, end: str) -> pd.DataFrame:

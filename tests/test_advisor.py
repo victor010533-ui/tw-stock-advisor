@@ -239,3 +239,9 @@ def test_watchlist_add_promote_expire():
     for i in range(6):     # 不再出現在候選 → 滿 5 天移出
         wl, ev = w.update(wl, d + timedelta(days=i), reg, [], [], [], [])
     assert wl.empty
+
+
+def test_clean_secret():
+    from twbot.data.finmind import _clean_secret
+    assert _clean_secret('  "abc.DEF-1"\n', "X") == "abc.DEF-1"
+    assert _clean_secret("Secret：abc", "X") == ""
