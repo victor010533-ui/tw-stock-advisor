@@ -164,6 +164,7 @@ def evaluate(args, res, base, dates, taiex):
     rules = sim.rule_grid()
     oos = pd.Timestamp(args.oos)
     rows, rule_tables, best_trades, curves = [], [], [], {}
+    hiwin = []
     bP, bmeta = base if base else (None, None)
     for key, (name, _) in STRATEGIES.items():
         if res.get(key) is None:
@@ -176,6 +177,23 @@ def evaluate(args, res, base, dates, taiex):
             tab = pd.DataFrame([sim.stats(ret[vm & is_mask], held[vm & is_mask]) for ret, held in results])
             tab["規則"] = [r.label for r in rules]
             rule_tables.append(tab.assign(策略=name, 大盤濾網=vname, 期間="樣本內"))
+            hw = tab[(tab["交易數"] >= 50) & (tab["勝率"] >= 0.6)]
+            if not hw.empty:
+                hi = int(hw["平均淨報酬"].idxmax())
+                hret, hheld = results[hi]
+                hb = {}
+                if bP is not None:
+                    hbret, _ = sim.apply_rule(bP, rules[hi])
+                    hbm = (bmeta["entry_date"] >= oos).to_numpy()
+                    if vkey == "mkt":
+                        hbm = hbm & bmeta["mkt"].to_numpy(bool)
+                    hb = sim.stats(hbret[hbm])
+                ho = sim.stats(hret[vm & ~is_mask], hheld[vm & ~is_mask])
+                hiwin.append({"策略": name, "大盤濾網": vname, "規則": rules[hi].label,
+                              "內_勝率": tab.loc[hi, "勝率"], "內_期望值": tab.loc[hi, "平均淨報酬"],
+                              "外_勝率": ho.get("勝率"), "外_期望值": ho.get("平均淨報酬"),
+                              "外_賺賠比": ho.get("賺賠比"), "外_交易數": ho.get("交易數", 0),
+                              "基準_期望值": hb.get("平均淨報酬")})
             bi, why = pick_rule(tab)
             if bi < 0:
                 rows.append({"key": key, "策略": name, "大盤濾網": vname, "說明": why})
@@ -223,6 +241,7 @@ def evaluate(args, res, base, dates, taiex):
     summary = pd.DataFrame(rows)
     tx = taiex[taiex.index >= oos]
     bench = sim.curve_stats(tx / tx.iloc[0]) if len(tx) > 1 else {}
+    summary.attrs["hiwin"] = pd.DataFrame(hiwin)
     return summary, pd.concat(rule_tables, ignore_index=True), best_trades, curves, bench
 
 
@@ -275,6 +294,19 @@ def write_report(args, summary, rule_tables, best_trades, curves, bench, meta_in
                  f"{pct(r['內_平均淨報酬'], 2)} | {pct(r['外_平均淨報酬'], 2)} | {int(r['內_交易數'])} | "
                  f"{num(r.get('外_平均持有天數'), 1)} | {r['說明']} |")
     L.append("")
+    hw = summary.attrs.get("hiwin")
+    if hw is not None and not hw.empty:
+        hw = hw.sort_values("外_期望值", ascending=False)
+        hw.to_csv(out / "high_winrate_rules.csv", index=False, encoding="utf-8-sig")
+        L.append("## 如果硬要勝率 6 成以上：每個策略在樣本內勝率 ≥ 60% 的規則中，期望值最高的那組")
+        L.append("")
+        L.append("| 策略 | 大盤濾網 | 出場規則 | 內 勝率 | 內 期望值 | 外 勝率 | 外 期望值 | 外 賺賠比 | 外 交易數 | 基準期望值 |")
+        L.append("|---|---|---|---|---|---|---|---|---|---|")
+        for _, r in hw.iterrows():
+            L.append(f"| {r['策略']} | {r['大盤濾網']} | {r['規則']} | {pct(r['內_勝率'])} | {pct(r['內_期望值'], 2)} | "
+                     f"{pct(r['外_勝率'])} | {pct(r['外_期望值'], 2)} | {num(r['外_賺賠比'])} | {int(r['外_交易數'])} | "
+                     f"{pct(r['基準_期望值'], 2)} |")
+        L.append("")
     L.append("## 每年表現（勝率 / 每筆期望值 / 筆數；含樣本內）")
     L.append("")
     for _, r in s[s["合格"]].iterrows():
@@ -317,13 +349,9 @@ def main(argv=None):
         evl = pd.concat(lab.event_log, ignore_index=True)
         evl.to_csv(out / "adjust_events.csv.gz", index=False)
         per = evl.groupby("sid").size()
-        gapd = (pd.to_datetime(evl["date"]) - pd.to_datetime(evl["prev_date"])).dt.days
-        print("調整事件診斷：每檔次數分位數", per.quantile([.1, .5, .9, 1]).to_dict(),
-              "因子分位數", evl["factor"].quantile([.01, .1, .5, .9, .99]).round(4).to_dict(),
-              "因子>1 的比例", round(float((evl["factor"] > 1).mean()), 3),
-              "前一筆間隔>4天的比例", round(float((gapd > 4).mean()), 3), flush=True)
-        for sid in ["2330", "2317", "2454"]:
-            print(evl[evl["sid"] == sid].tail(12).to_string(), flush=True)
+        print("除權息調整診斷：每檔次數分位數", per.quantile([.1, .5, .9, 1]).to_dict(),
+              "因子分位數", evl["factor"].quantile([.01, .1, .5, .9, .99]).round(4).to_dict(), flush=True)
+        print(evl[evl["sid"] == "2330"].tail(6).to_string(), flush=True)
     if not data:
         print("沒有資料可回測")
         return 1

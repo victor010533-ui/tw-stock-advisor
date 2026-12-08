@@ -71,23 +71,21 @@ def test_signals_do_not_look_ahead():
         assert np.allclose(x.fillna(-9), y.fillna(-9)), col
 
 
-def test_spread_adjustment(tmp_path):
+def test_dividend_adjustment(tmp_path):
     lab = LabData(tmp_path)
     df = _stock(2, n=100)[["open", "high", "low", "close", "volume", "value"]].copy()
-    # 第 60 天除息 5 元：參考價 = 前收 − 5，spread 相對參考價
-    df["spread"] = df["close"].diff().fillna(0)
-    i = 60
-    drop = 5.0
-    df.iloc[i:, :4] -= drop
-    df.iloc[i, df.columns.get_loc("spread")] = df["close"].iloc[i] - (df["close"].iloc[i - 1] + 0 - drop)
+    i, drop = 60, 5.0
+    before = df["close"].iloc[i - 1]
+    df.iloc[i:, :4] -= drop            # 除息 5 元
+    df["spread"] = 0.0
     for c in ["foreign_net", "trust_net", "dealer_net", "margin_balance"]:
         df[c] = 0.0
-    adj = lab.adjust(df)
+    pd.DataFrame({"date": [df.index[i]], "before_price": [before], "after_price": [before - drop]}).to_csv(
+        lab.div_path("X"), index=False)
+    adj = lab.adjust(df, "X")
     r = adj["close"].pct_change()
-    raw_r = (df["close"] / df["close"].shift(1) - 1).iloc[20:]
     assert lab.n_events == 1
-    assert abs(r.loc[df.index[i]] - (df["close"].iloc[i] / (df["close"].iloc[i - 1] - drop) - 1)) < 1e-9
-    assert raw_r.loc[df.index[i]] < -0.03 and abs(r.loc[df.index[i]]) < 0.06
+    assert abs(r.loc[df.index[i]] - (df["close"].iloc[i] / (before - drop) - 1)) < 1e-9
 
 
 def test_market_context_runs():

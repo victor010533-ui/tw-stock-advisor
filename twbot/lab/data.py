@@ -92,8 +92,24 @@ class LabData:
     def path(self, sid: str) -> Path:
         return self.root / "stocks" / f"{sid}.csv.gz"
 
+    def div_path(self, sid: str) -> Path:
+        return self.root / "stocks" / f"{sid}_div.csv"
+
+    def update_dividends(self, sid: str, start: str, end: str) -> bool:
+        """除權息結果（除權息前收盤價、參考價）。每 30 天重抓一次。回傳是否有發出請求。"""
+        p = self.div_path(sid)
+        if p.exists() and time.time() - p.stat().st_mtime < 30 * 86400:
+            return False
+        raw = self._req("TaiwanStockDividendResult", sid, start, end)
+        if raw.empty:
+            p.write_text("date,before_price,after_price\n")
+        else:
+            raw[["date", "before_price", "after_price"]].to_csv(p, index=False)
+        return True
+
     def update_stock(self, sid: str, start: str, end: str) -> str:
         """回傳 'skip' / 'new' / 'tail'。"""
+        self.update_dividends(sid, start, end)
         p = self.path(sid)
         old = None
         if p.exists():
@@ -144,17 +160,19 @@ class LabData:
         df = df.iloc[20:]                      # 剛上市前 20 天沒有漲跌幅限制，跳過
         if len(df) < 30:
             return pd.DataFrame()
+        # FinMind 的 spread 在除權息日是 0（不是相對參考價），不能拿來還原；改用除權息結果的「參考價 / 除權息前收盤」
         prev = df["close"].shift(1)
-        f = (df["close"] - df["spread"]) / prev
-        ev = f[(f - 1).abs() > 0.002].dropna()
-        ev = ev[(ev > 0.3) & (ev < 1.5)]
+        ev = pd.Series(dtype=float)
+        dp = self.div_path(sid)
+        if dp.exists():
+            dv = pd.read_csv(dp, parse_dates=["date"])
+            dv = dv[(dv["before_price"] > 0) & (dv["after_price"] > 0)]
+            if not dv.empty:
+                ev = (dv["after_price"] / dv["before_price"]).groupby(dv["date"]).prod()
+                ev = ev[((ev - 1).abs() > 1e-4) & (ev > 0.2) & (ev < 1.05)]
         self.n_events += len(ev)
         if len(ev):
-            self.event_log.append(pd.DataFrame({"sid": sid, "date": ev.index, "factor": ev.values,
-                                                "close": df["close"].reindex(ev.index).values,
-                                                "spread": df["spread"].reindex(ev.index).values,
-                                                "prev_close": prev.reindex(ev.index).values,
-                                                "prev_date": pd.Series(df.index, index=df.index).shift(1).reindex(ev.index).values}))
+            self.event_log.append(pd.DataFrame({"sid": sid, "date": ev.index, "factor": ev.values}))
         events = pd.DataFrame({"factor": ev, "share_event": ev < 0.9})
         price = df[["open", "high", "low", "close", "volume", "value"]]
         adj = apply_adjustment(price, events, sid, verbose=False)
