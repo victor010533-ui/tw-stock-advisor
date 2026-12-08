@@ -52,6 +52,7 @@ def main():
     store = MarketStore(a.store_dir)
     ex = Exchange()
     client = FinMindClient(a.cache_dir)
+    client.wait_on_402 = 6   # 額度用完最多等 1 小時（例如回測同時在跑）
 
     print("== 1. 更新全市場資料（證交所＋櫃買）==")
     if not a.skip_update:
@@ -76,11 +77,8 @@ def main():
     mkt = reviewer.market_close(client, str(asof))
     if mkt.empty:
         mkt = store.index_series()
-    try:
-        day = pipeline.run_day(client, panel, asof, mkt, revenue, disposal, notices, exdiv, scan_top=a.scan_top,
-                               deep=a.deep, rebound_deep=a.rebound_deep, min_value=a.min_value)
-    except RuntimeError as e:
-        sys.exit(f"FinMind 額度不足，今天先停：{e}")
+    day = pipeline.run_day(client, panel, asof, mkt, revenue, disposal, notices, exdiv, scan_top=a.scan_top,
+                           deep=a.deep, rebound_deep=a.rebound_deep, min_value=a.min_value)
     regime, cands, chosen, rest = day.regime, day.cands, day.chosen, day.rest
     rb, rb_chosen, rb_rest = day.rb, day.rb_chosen, day.rb_rest
 

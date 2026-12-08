@@ -19,7 +19,8 @@ import argparse
 import json
 import sys
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import numpy as np
@@ -33,6 +34,8 @@ from twbot.data.finmind import FinMindClient  # noqa: E402
 from twbot.market.exchange import Exchange  # noqa: E402
 from twbot.market.store import MarketStore  # noqa: E402
 
+TPE = ZoneInfo("Asia/Taipei")
+HOURLY_CAP = 420   # FinMind 每小時 600 次，回測最多用 420，留給每日機器人
 FUND_DS = {"TaiwanStockMonthRevenue", "TaiwanStockFinancialStatements", "TaiwanStockBalanceSheet",
            "TaiwanStockCashFlowsStatement"}
 TREND_W, REBOUND_W, MAX_POS = 0.10, 0.05, 10   # 每筆資金比例（錯殺部位減半）、最多同時持有檔數
@@ -40,12 +43,14 @@ TREND_W, REBOUND_W, MAX_POS = 0.10, 0.05, 10   # 每筆資金比例（錯殺部�
 
 class PITClient(FinMindClient):
     """每個資料集每檔只抓一次「到回測最後一天」的完整資料，之後依每次呼叫的日期切片回傳（不會給到未來）。
-    額度用完（402）就等 10 分鐘再試。"""
+    額度用完（402）就等 10 分鐘再試；自己限速，留額度給每天的機器人。"""
 
     def __init__(self, *a, final: str, **k):
         super().__init__(*a, **k)
         self.final = final
         self._mem: dict[tuple[str, str], pd.DataFrame] = {}
+        self._stamps: list[float] = []
+        self.wait_on_402 = 12
 
     def fetch(self, dataset, stock_id, start, end, use_cache=True, sparse=False, max_age_days=None):
         key = (dataset, stock_id)
@@ -65,14 +70,21 @@ class PITClient(FinMindClient):
         return df[(d >= start) & (d <= end)].reset_index(drop=True)
 
     def _request(self, dataset, stock_id, start, end):
-        for _ in range(8):
-            try:
-                return super()._request(dataset, stock_id, start, end)
-            except RuntimeError as e:
-                if "402" not in str(e):
-                    raise
-                print("  FinMind 額度用完，等 10 分鐘…", flush=True)
-                time.sleep(600)
+        """讓出額度給每天的機器人：每小時最多 HOURLY_CAP 次，台灣時間 20:50～22:40 暫停（晚上 21:30 那支要用）。"""
+        while True:
+            now = datetime.now(TPE)
+            hm = now.hour * 60 + now.minute
+            if 20 * 60 + 50 <= hm < 22 * 60 + 40:
+                print(f"  {now:%H:%M} 讓每日機器人先跑，回測暫停到 22:40", flush=True)
+                time.sleep((22 * 60 + 40 - hm) * 60)
+                continue
+            cut = time.time() - 3600
+            self._stamps = [t for t in self._stamps if t > cut]
+            if len(self._stamps) >= HOURLY_CAP:
+                time.sleep(max(5.0, self._stamps[0] - cut + 1))
+                continue
+            break
+        self._stamps.append(time.time())
         return super()._request(dataset, stock_id, start, end)
 
 

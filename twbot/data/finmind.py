@@ -24,6 +24,7 @@ class FinMindClient:
         self.sleep_sec = sleep_sec
         self.session = requests.Session()
         self.n_requests = 0
+        self.wait_on_402 = 0   # 額度用完時最多等幾次（每次 10 分鐘）；0 = 直接報錯
 
     def _cache_path(self, dataset: str, stock_id: str) -> Path:
         return self.cache_dir / dataset / f"{stock_id}.csv"
@@ -90,16 +91,23 @@ class FinMindClient:
         if end:
             params["end_date"] = end
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
-        for attempt in range(3):
+        waited, attempt = 0, 0
+        while attempt < 3:
             r = self.session.get(API_URL, params=params, headers=headers, timeout=60)
             if r.status_code == 200:
                 break
             if r.status_code == 402:
+                if waited < self.wait_on_402:
+                    waited += 1
+                    print(f"  FinMind 額度用完，等 10 分鐘再試（{waited}/{self.wait_on_402}）", flush=True)
+                    time.sleep(600)
+                    continue
                 raise RuntimeError("FinMind 額度用完（402）。請稍候一小時，或設定 FINMIND_TOKEN。")
             if r.status_code == 400:
                 raise RuntimeError(f"FinMind 拒絕 {dataset} {stock_id}: {r.text[:200]}")
-            time.sleep(2 * (attempt + 1))
-        else:
+            attempt += 1
+            time.sleep(2 * attempt)
+        if r.status_code != 200:
             raise RuntimeError(f"FinMind 請求失敗 {dataset} {stock_id}: HTTP {r.status_code} {r.text[:200]}")
         payload = r.json()
         if payload.get("status") not in (200, None):
