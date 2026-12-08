@@ -164,6 +164,39 @@ def s_leader_follow(d, ctx):
     return ((lr >= 0.03) & ~is_leader & d["ret1"].between(-0.01, 0.015) & (d["close"] > d["ma20"])), "next_open"
 
 
+# ---------------- 組合條件（單一訊號＋籌碼/趨勢確認） ----------------
+
+def _inst_buy(d):
+    return (d["foreign_net"] > 0) & (d["trust_net"] > 0)
+
+
+def s_breakout_inst(d, ctx):
+    sig, m = s_breakout(d, ctx)
+    return sig & _inst_buy(d), m
+
+
+def s_gap_hold_inst(d, ctx):
+    sig, m = s_gap_hold(d, ctx)
+    return sig & ((d["foreign_net"] + d["trust_net"]) > 0), m
+
+
+def s_limitup_inst(d, ctx):
+    sig, m = s_limitup_next(d, ctx)
+    return sig & ((d["foreign_net"] + d["trust_net"]) > 0), m
+
+
+def s_gap_down_trend(d, ctx):
+    """開低回補＋長多：昨收在 200 日線上、近 20 日漲幅為正。"""
+    sig, m = s_gap_down_buy(d, ctx)
+    prev_ok = (d["close"].shift(1) > d["ma200"].shift(1)) & (d["close"].shift(1) / d["close"].shift(21) > 1)
+    return sig & prev_ok, m
+
+
+def s_pullback_trust(d, ctx):
+    sig, m = s_pullback(d, ctx)
+    return sig & (d["trust_net"].rolling(5).sum() > 0), m
+
+
 STRATEGIES = {
     "breakout": ("創高帶量突破", s_breakout),
     "vol_spike": ("爆量突破（日線版）", s_vol_spike),
@@ -180,6 +213,11 @@ STRATEGIES = {
     "margin_clean": ("融資減價漲", s_margin_clean),
     "rotation": ("族群輪動", s_rotation),
     "leader_follow": ("權值股帶動補漲", s_leader_follow),
+    "breakout_inst": ("創高帶量＋外資投信同買", s_breakout_inst),
+    "gap_hold_inst": ("跳空不補＋法人買", s_gap_hold_inst),
+    "limitup_inst": ("首根漲停＋法人買", s_limitup_inst),
+    "gap_down_trend": ("開低回補＋長線多頭", s_gap_down_trend),
+    "pullback_trust": ("強勢拉回＋投信買", s_pullback_trust),
 }
 
 

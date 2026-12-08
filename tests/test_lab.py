@@ -117,6 +117,6 @@ def test_offline_end_to_end(tmp_path):
                             "--start", "2016-01-01"])
     assert rc == 0
     md = (out / "summary.md").read_text(encoding="utf-8")
-    assert "總表" in md
+    assert "整體賺不賺錢" in md
     s = pd.read_csv(out / "summary.csv")
     assert len(s) > 5

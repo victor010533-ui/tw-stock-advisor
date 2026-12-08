@@ -48,6 +48,8 @@ def parse_args(argv=None):
     p.add_argument("--out", default=str(ROOT / "reports" / "strategy_lab"))
     p.add_argument("--offline", action="store_true")
     p.add_argument("--max-pos", type=int, default=10)
+    p.add_argument("--objective", default="profit", choices=["profit", "winrate"],
+                   help="profit：樣本內每筆期望值最高的規則；winrate：期望值為正中勝率最高")
     return p.parse_args(argv)
 
 
@@ -68,6 +70,7 @@ def fetch_all(args, lab: LabData) -> tuple[pd.DataFrame, bool]:
     try:
         lab.industry_map()
         load_taiex(lab, args.start, args.end)
+        lab.update_stock("0050", args.start, args.end)
         for i, sid in enumerate(uni["stock_id"], 1):
             st = lab.update_stock(sid, args.start, args.end)
             if st != "skip" and (i % 20 == 0 or i == len(uni)):
@@ -150,7 +153,15 @@ def collect(data: dict, taiex: pd.Series, industry: pd.Series):
 
 # ---------------------------------------------------------------- 評估
 
-def pick_rule(table: pd.DataFrame) -> tuple[int, str]:
+def pick_rule(table: pd.DataFrame, objective: str = "profit") -> tuple[int, str]:
+    if objective == "profit":
+        ok = table[table["交易數"] >= 100]
+        if ok.empty:
+            ok = table[table["交易數"] >= 30]
+        if ok.empty:
+            return -1, "樣本太少"
+        i = int(ok["平均淨報酬"].idxmax())
+        return i, "樣本內期望值最高" if ok.loc[i, "平均淨報酬"] > 0 else "樣本內就不賺"
     ok = table[(table["交易數"] >= 50) & (table["平均淨報酬"] > 0.002) & (table["獲利因子"] >= 1.2)]
     if not ok.empty:
         return int(ok.sort_values(["勝率", "平均淨報酬"], ascending=False).index[0]), "高勝率且期望值為正"
@@ -160,11 +171,59 @@ def pick_rule(table: pd.DataFrame) -> tuple[int, str]:
     return int(ok["平均淨報酬"].idxmax()), "樣本內沒有夠好的規則（取期望值最高者）"
 
 
+def period_stats(eq: pd.Series, oos: pd.Timestamp) -> dict:
+    """整段權益曲線切成樣本內 / 樣本外各自的年化與回撤，以及逐年報酬。"""
+    if eq is None or len(eq) < 30:
+        return {}
+    out = {}
+    a, b = eq[eq.index < oos], eq[eq.index >= oos]
+    if len(a) > 30:
+        st = sim.curve_stats(a / a.iloc[0])
+        out["內_年化"], out["內_回撤"] = st.get("年化報酬"), st.get("最大回撤")
+    if len(b) > 30:
+        base = a.iloc[-1] if len(a) else b.iloc[0]
+        st = sim.curve_stats(pd.concat([pd.Series([1.0], index=[b.index[0] - pd.Timedelta(days=1)]), b / base]))
+        out["外_年化"], out["外_回撤"] = st.get("年化報酬"), st.get("最大回撤")
+    ye = eq.groupby(eq.index.year).last()
+    prev = pd.concat([pd.Series([eq.iloc[0]]), ye.iloc[:-1]]).to_numpy()
+    out["逐年"] = {int(y): round(float(v / p - 1), 4) for y, v, p in zip(ye.index, ye.to_numpy(), prev)}
+    return out
+
+
+def ensemble(args, pool: list, dates, oos) -> dict:
+    """多策略組合：只用樣本內組合年化挑前 4 名（每種策略最多一個版本），合併訊號跑同一個資金池。"""
+    cand = [p for p in pool if p["is_cagr"] is not None and p["is_cagr"] > 0]
+    cand.sort(key=lambda p: -p["is_cagr"])
+    picked, seen = [], set()
+    for p in cand:
+        if p["key"] in seen:
+            continue
+        picked.append(p)
+        seen.add(p["key"])
+        if len(picked) >= 4:
+            break
+    if not picked:
+        return {}
+    trades, Cs, off = [], [], 0
+    for p in picked:
+        t = p["trades"].copy()
+        t["path_id"] = t["path_id"] + off
+        off += len(p["C"])
+        trades.append(t)
+        Cs.append(p["C"])
+    T = pd.concat(trades, ignore_index=True)
+    fd = dates[dates >= dates[0] + pd.Timedelta(days=365)]
+    eq = sim.portfolio(T, fd, np.concatenate(Cs), max_pos=args.max_pos)
+    return {"members": [f"{STRATEGIES[p['key']][0]}（{VARIANTS[p['vkey']]}）" for p in picked],
+            "full": sim.curve_stats(eq), **period_stats(eq, oos), "curve": eq}
+
+
 def evaluate(args, res, base, dates, taiex):
     rules = sim.rule_grid()
     oos = pd.Timestamp(args.oos)
     rows, rule_tables, best_trades, curves = [], [], [], {}
     hiwin = []
+    pool = []
     bP, bmeta = base if base else (None, None)
     for key, (name, _) in STRATEGIES.items():
         if res.get(key) is None:
@@ -194,7 +253,7 @@ def evaluate(args, res, base, dates, taiex):
                               "外_勝率": ho.get("勝率"), "外_期望值": ho.get("平均淨報酬"),
                               "外_賺賠比": ho.get("賺賠比"), "外_交易數": ho.get("交易數", 0),
                               "基準_期望值": hb.get("平均淨報酬")})
-            bi, why = pick_rule(tab)
+            bi, why = pick_rule(tab, args.objective)
             if bi < 0:
                 rows.append({"key": key, "策略": name, "大盤濾網": vname, "說明": why})
                 continue
@@ -221,11 +280,13 @@ def evaluate(args, res, base, dates, taiex):
             pos_years = np.mean([v[1] > 0 for v in yearly.values()]) if yearly else np.nan
             # 組合（樣本外）
             tm = meta.assign(ret=ret, held=held, path_id=np.arange(len(meta)))
-            tm = tm[vm & ~is_mask & ~np.isnan(ret)]
-            od = dates[dates >= oos]
-            eq = sim.portfolio(tm, od, P["C"], max_pos=args.max_pos) if len(tm) else pd.Series(dtype=float)
+            tm = tm[vm & ~np.isnan(ret)]
+            fd = dates[dates >= dates[0] + pd.Timedelta(days=365)]
+            eq = sim.portfolio(tm, fd, P["C"], max_pos=args.max_pos) if len(tm) else pd.Series(dtype=float)
             cs = sim.curve_stats(eq)
+            ps = period_stats(eq, oos)
             curves[f"{key}|{vkey}"] = eq
+            pool.append({"key": key, "vkey": vkey, "trades": tm.assign(src=key), "C": P["C"], "is_cagr": ps.get("內_年化")})
             row = {"key": key, "策略": name, "大盤濾網": vname, "出場規則": r.label, "說明": why,
                    **{f"內_{k}": v for k, v in s_is.items()},
                    **{f"外_{k}": v for k, v in s_oos.items()},
@@ -233,15 +294,26 @@ def evaluate(args, res, base, dates, taiex):
                    "外_超額期望值": (s_oos.get("平均淨報酬", np.nan) - bstat.get("平均淨報酬", np.nan))
                    if s_oos.get("交易數") else np.nan,
                    "正報酬年數比例": pos_years,
-                   "組合_年化報酬": cs.get("年化報酬"), "組合_最大回撤": cs.get("最大回撤"),
+                   "組合_年化報酬": ps.get("外_年化"), "組合_最大回撤": ps.get("外_回撤"),
+                   "全期_年化": cs.get("年化報酬"), "全期_回撤": cs.get("最大回撤"),
+                   "內_年化": ps.get("內_年化"), "內_回撤": ps.get("內_回撤"),
+                   "外_年化": ps.get("外_年化"), "外_回撤": ps.get("外_回撤"),
+                   "逐年報酬": json.dumps(ps.get("逐年", {}), ensure_ascii=False),
                    "每年": json.dumps(yearly, ensure_ascii=False)}
             rows.append(row)
             bt = meta.assign(ret=ret, held=held)[vm & ~np.isnan(ret)]
             best_trades.append(bt.assign(策略=name, 大盤濾網=vname, 規則=r.label))
     summary = pd.DataFrame(rows)
-    tx = taiex[taiex.index >= oos]
-    bench = sim.curve_stats(tx / tx.iloc[0]) if len(tx) > 1 else {}
+    bench = {}
+    fd = dates[dates >= dates[0] + pd.Timedelta(days=365)]
+    for nm, ser in (("加權指數（不含股息）", taiex), ("0050 含息", args._etf)):
+        if ser is None or len(ser) < 30:
+            continue
+        x = ser.reindex(fd).ffill().dropna()
+        if len(x) > 30:
+            bench[nm] = {"full": sim.curve_stats(x / x.iloc[0]), **period_stats(x, oos)}
     summary.attrs["hiwin"] = pd.DataFrame(hiwin)
+    summary.attrs["ensemble"] = ensemble(args, pool, dates, oos)
     return summary, pd.concat(rule_tables, ignore_index=True), best_trades, curves, bench
 
 
@@ -266,16 +338,53 @@ def write_report(args, summary, rule_tables, best_trades, curves, bench, meta_in
 
     s = summary.dropna(subset=["外_交易數"]).copy() if "外_交易數" in summary else summary.iloc[0:0]
     s["合格"] = ((s["外_平均淨報酬"] > 0) & (s["外_交易數"] >= 30) & (s["外_超額期望值"] > 0)
-               & (s["說明"] == "高勝率且期望值為正"))
+               & (s["內_平均淨報酬"] > 0))
     s = s.sort_values(["合格", "外_勝率"], ascending=False)
     L = [f"# 策略實驗室：台股日線策略大量回測（{date.today()}）", ""]
     L.append(f"- 股票池：現在流動性前 {meta_info['universe']} 檔普通股，實際載入 {meta_info['loaded']} 檔；"
              f"資料 {args.start} ~ {meta_info['last']}{'（⚠️ 資料還沒抓完，這是部分結果）' if not meta_info['done'] else ''}")
     L.append(f"- 樣本內 {args.start[:4]}~{int(args.oos[:4]) - 1} 年挑出場規則，樣本外 {args.oos[:4]} 年起驗證；以下數字都是**樣本外**，已扣手續費、證交稅、滑價")
-    L.append(f"- 同期大盤（加權指數，不含股息）：年化 {pct(bench.get('年化報酬'))}、最大回撤 {pct(bench.get('最大回撤'))}")
     L.append("- 「基準」= 同股票池、同出場規則、固定間隔隨機進場；策略的期望值要高於基準才算真的有選股能力（扣掉倖存者偏差與大盤順風）")
     L.append("")
-    L.append("## 總表（合格 = 樣本內外期望值都為正、樣本外贏過隨機基準、交易 ≥ 30 筆；依勝率排序）")
+    L.append("")
+    L.append("## 一、整體賺不賺錢：資金組合模擬（最多同時 10 檔、每檔 1/10 資金，已扣所有成本）")
+    L.append("")
+    L.append("出場規則只用樣本內挑（每筆期望值最高者）。⭐ = 樣本內、樣本外都賺錢，且兩段都贏 0050；✅ = 兩段都賺錢。")
+    L.append("")
+    L.append("| | 策略 | 大盤濾網 | 出場規則 | 全期年化 | 全期最大回撤 | 樣本內年化 | 樣本外年化 | 樣本外回撤 | 勝率(外) | 每筆期望值(內/外) | 交易數(外) |")
+    L.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    e50 = bench.get("0050 含息", {})
+    g = summary.dropna(subset=["全期_年化"]).copy() if "全期_年化" in summary else summary.iloc[0:0]
+    g = g.sort_values("全期_年化", ascending=False)
+    for _, r in g.iterrows():
+        both = (r["內_年化"] or -1) > 0 and (r["外_年化"] or -1) > 0
+        beat = both and e50 and r["內_年化"] > e50.get("內_年化", 9) and r["外_年化"] > e50.get("外_年化", 9)
+        L.append(f"| {'⭐' if beat else ('✅' if both else '❌')} | {r['策略']} | {r['大盤濾網']} | {r['出場規則']} | "
+                 f"{pct(r['全期_年化'])} | {pct(r['全期_回撤'])} | {pct(r['內_年化'])} | {pct(r['外_年化'])} | "
+                 f"{pct(r['外_回撤'])} | {pct(r['外_勝率'])} | {pct(r['內_平均淨報酬'], 2)} / {pct(r['外_平均淨報酬'], 2)} | "
+                 f"{int(r['外_交易數'])} |")
+    for nm, b in bench.items():
+        L.append(f"| 📊 | {nm}（買進持有） | | | {pct(b['full'].get('年化報酬'))} | {pct(b['full'].get('最大回撤'))} | "
+                 f"{pct(b.get('內_年化'))} | {pct(b.get('外_年化'))} | {pct(b.get('外_回撤'))} | | | |")
+    L.append("")
+    ens = summary.attrs.get("ensemble") or {}
+    if ens:
+        L.append("## 二、多策略組合（用樣本內年化挑前 4 名，合併成一個資金池）")
+        L.append("")
+        L.append("成員：" + "、".join(ens["members"]))
+        L.append("")
+        L.append(f"- 全期年化 {pct(ens['full'].get('年化報酬'))}、最大回撤 {pct(ens['full'].get('最大回撤'))}；"
+                 f"樣本內年化 {pct(ens.get('內_年化'))}、樣本外年化 {pct(ens.get('外_年化'))}（回撤 {pct(ens.get('外_回撤'))}）")
+        yr = ens.get("逐年", {})
+        b50 = e50.get("逐年", {})
+        L.append("")
+        L.append("| 年度 | 多策略組合 | 0050 含息 |")
+        L.append("|---|---|---|")
+        for y, v in yr.items():
+            L.append(f"| {y} | {v:+.1%} | {('%+.1f%%' % (b50[y] * 100)) if y in b50 else '—'} |")
+        pd.Series(ens["curve"]).to_csv(out / "ensemble_equity.csv", encoding="utf-8-sig")
+        L.append("")
+    L.append("## 三、逐筆交易統計（樣本外；合格 = 樣本內外期望值都為正、贏過隨機基準、交易 ≥ 30 筆）")
     L.append("")
     L.append("| | 策略 | 大盤濾網 | 出場規則 | 勝率 | 每筆期望值 | 賺賠比 | 交易數 | 基準勝率 | 超額期望值 | 組合年化 | 組合最大回撤 | 正報酬年數 |")
     L.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
@@ -345,6 +454,8 @@ def main(argv=None):
     taiex_p = Path(args.lab_dir) / "TAIEX.csv"
     taiex = pd.read_csv(taiex_p, parse_dates=["date"]).set_index("date")["close"] if taiex_p.exists() else pd.Series(dtype=float)
     data = load_all(lab, uni)
+    etf = lab.load("0050")
+    args._etf = etf["close"] if len(etf) else None
     if lab.event_log:
         evl = pd.concat(lab.event_log, ignore_index=True)
         evl.to_csv(out / "adjust_events.csv.gz", index=False)
