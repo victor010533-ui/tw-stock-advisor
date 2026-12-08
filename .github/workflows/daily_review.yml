@@ -1,0 +1,52 @@
+name: 收盤復盤
+
+on:
+  schedule:
+    - cron: "5 7 * * 1-5"     # 台灣時間週一到週五 15:05（收盤行情已公布；GitHub 排程可能晚幾分鐘）
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-advisor         # 跟晚上的觀察股共用，避免同時寫 repo
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TZ: Asia/Taipei
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: 還原資料快取（只讀，不回存，避免蓋掉晚上的完整資料）
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data_store
+            data_cache
+          key: twdata-${{ github.run_id }}
+          restore-keys: twdata-
+
+      - name: 收盤復盤
+        run: python scripts/daily_review.py
+
+      - name: 提交復盤紀錄
+        run: |
+          git config user.name "tw-advisor-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add reports/review history/trades.csv || true
+          git diff --cached --quiet || git commit -m "收盤復盤 $(date +%F)"
+          git pull --rebase || true
+          git push || true

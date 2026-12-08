@@ -271,3 +271,33 @@ def test_mis_kill_score():
     p.fund = 40
     sc2, lab2, _ = mis_kill_score(p, None, -0.08)
     assert sc2 <= 50 and lab2 == "低"
+
+
+def _bars(rows):
+    idx = pd.to_datetime([r[0] for r in rows])
+    return pd.DataFrame([r[1:] for r in rows], index=idx, columns=["open", "high", "low", "close"])
+
+
+def test_replay_entry_stop_target():
+    from twbot.advisor import replay
+    pick = pd.Series({"date": "2026-12-08", "stock_id": "2376", "name": "技嘉", "kind": "rebound",
+                      "buy_high": 100, "stop": 93, "target": 110, "hold_days": 5})
+    # 隔天開 102、最低 99 → 100 成交；第三天碰 110 停利
+    t = replay.simulate(pick, _bars([("2026-12-08", 100, 101, 98, 100), ("2026-12-09", 102, 103, 99, 101),
+                                     ("2026-12-10", 101, 105, 100, 104), ("2026-12-11", 106, 111, 105, 109)]))
+    assert t.status == "停利出場" and t.entry == 100 and t.exit == 110 and abs(t.ret - (0.10 - 0.00785)) < 1e-9
+    # 進場後跌破停損
+    t = replay.simulate(pick, _bars([("2026-12-09", 99, 100, 97, 98), ("2026-12-10", 95, 96, 90, 91)]))
+    assert t.status == "停損出場" and t.entry == 99 and t.exit == 93
+    # 開盤跳空破停損不進場
+    t = replay.simulate(pick, _bars([("2026-12-09", 92, 94, 90, 93)]))
+    assert t.status == "不進場"
+    # 一直沒回到 100 以下
+    t = replay.simulate(pick, _bars([("2026-12-09", 103, 105, 102, 104)]))
+    assert t.status == "等待進場" and pd.isna(t.ret)
+    t = replay.simulate(pick, _bars([("2026-12-09", 103, 105, 102, 104), ("2026-12-10", 104, 106, 103, 105),
+                                     ("2026-12-11", 105, 107, 104, 106)]))
+    assert t.status == "沒進場"
+    # 持有中
+    t = replay.simulate(pick, _bars([("2026-12-09", 100, 102, 99, 101), ("2026-12-10", 101, 104, 100, 103)]))
+    assert t.status == "持有中" and t.days == 2 and abs(t.day_ret - (103 / 101 - 1)) < 1e-9

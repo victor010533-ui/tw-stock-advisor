@@ -199,7 +199,7 @@ def main():
 def log_picks(path: Path, day, chosen, regime_label: str):
     """記錄每天的推薦，之後做「績效檢討」用。"""
     rows = [{"date": f"{day}", "stock_id": p.stock_id, "name": p.name, "total": p.total, "close": p.close,
-             "buy_high": p.buy_high, "stop": p.stop, "target": p.target, "hold_days": p.hold_days,
+             "buy_low": p.buy_low, "buy_high": p.buy_high, "stop": p.stop, "target": p.target, "hold_days": p.hold_days,
              "signals": p.signals, "regime": regime_label, "kind": p.kind} for p in chosen]
     if not rows:
         return
