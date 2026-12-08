@@ -31,6 +31,7 @@ TOPICS = {"營收": ["營收"], "獲利/EPS": ["EPS", "獲利", "淨利", "毛�
           "法說/展望": ["法說", "展望", "財測", "指引"], "AI/伺服器": ["AI", "伺服器", "輝達", "NVIDIA", "GB"],
           "股利": ["股利", "除息", "除權", "配息"], "目標價/評等": ["目標價", "評等", "調升", "調降"],
           "接單/產能": ["接單", "訂單", "擴產", "產能", "出貨"]}
+JUNK = re.compile(r"個股概覽|股價走勢|即時股價|技術分析圖|股價行情|基本資料")  # 報價頁、資料頁，不是新聞
 SUFFIX = re.compile(r"\s*[-|｜]\s*(鉅亨網|Yahoo.*|經濟日報|工商時報|中時.*|自由.*|MoneyDJ.*|聯合.*|ETtoday.*|財訊.*|商周.*|Anue.*)$")
 
 
@@ -162,6 +163,7 @@ def recent_news(client: FinMindClient, sid: str, asof, name: str = "", days: int
     since = pd.Timestamp(asof) - pd.Timedelta(days=days - 1)
     rows = from_finmind(client, sid, asof, days) + from_yahoo(sid, since) + from_cnyes(_short(name), since)
     rows = [r for r in rows if not r["date"] or r["date"][:10] <= str(asof)[:10]]
+    rows = [r for r in rows if not JUNK.search(r["title"])]
     for r in rows:
         r["tone"] = tone(r["title"])
     items = dedupe(rows)
@@ -174,7 +176,7 @@ def recent_news(client: FinMindClient, sid: str, asof, name: str = "", days: int
 
 def _short(name: str) -> str:
     """「材料-KY」→「材料」，搜尋與比對用。"""
-    return re.sub(r"[-－]?\*?KY$|\*$", "", str(name or "")).strip()
+    return re.sub(r"[-－]?KY$", "", str(name or "").replace("*", "")).strip()
 
 
 def summarize(items: list[dict]) -> dict:
