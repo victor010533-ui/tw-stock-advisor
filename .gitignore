@@ -1,0 +1,9 @@
+__pycache__/
+.pytest_cache/
+data_cache/
+data_store/
+reports/*
+!reports/daily/
+reports_raw_prices/
+probe/
+.env

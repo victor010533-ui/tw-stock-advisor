@@ -1,0 +1,61 @@
+name: 每日台股觀察股
+
+on:
+  schedule:
+    - cron: "30 13 * * 1-5"   # 台灣時間週一到週五 21:30（法人、融資資料都已公布）
+  workflow_dispatch:           # 也可以在 Actions 頁面手動按 Run workflow
+
+permissions:
+  contents: write              # 把每日報告與推薦紀錄 commit 回 repo
+
+concurrency:
+  group: daily-advisor
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90        # 第一次要回補約 90 天全市場資料，比較久
+    env:
+      TZ: Asia/Taipei
+      FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: 還原資料快取
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data_store
+            data_cache
+          key: twdata-${{ github.run_id }}
+          restore-keys: twdata-
+
+      - name: 跑每日觀察股
+        run: python scripts/daily_advisor.py
+
+      - name: 儲存資料快取
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data_store
+            data_cache
+          key: twdata-${{ github.run_id }}
+
+      - name: 提交報告
+        run: |
+          git config user.name "tw-advisor-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add reports/daily history || true
+          git diff --cached --quiet || git commit -m "每日觀察報告 $(date +%F)"
+          git push || true
