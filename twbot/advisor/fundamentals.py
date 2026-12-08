@@ -45,6 +45,26 @@ class FundamentalReport:
         return f"財報分數 {self.score:.0f}｜優點：{g}｜疑慮：{b}"
 
 
+def published_by(quarter_end: pd.Timestamp) -> pd.Timestamp:
+    """季報最晚公布日（法定期限）：Q1→5/15、Q2→8/14、Q3→11/14、Q4（年報）→隔年 3/31。"""
+    q = pd.Timestamp(quarter_end)
+    if q.month == 3:
+        return pd.Timestamp(q.year, 5, 15)
+    if q.month == 6:
+        return pd.Timestamp(q.year, 8, 14)
+    if q.month == 9:
+        return pd.Timestamp(q.year, 11, 14)
+    return pd.Timestamp(q.year + 1, 3, 31)
+
+
+def _known(p: pd.DataFrame, asof) -> pd.DataFrame:
+    """只留下在 asof 當天已經公布的季報（避免回測偷看到還沒公布的財報）。"""
+    if p.empty:
+        return p
+    ok = [published_by(d) <= pd.Timestamp(asof) for d in p.index]
+    return p[ok]
+
+
 def _pivot(raw: pd.DataFrame) -> pd.DataFrame:
     if raw is None or raw.empty or "type" not in raw:
         return pd.DataFrame()
@@ -96,6 +116,8 @@ def analyze(client: FinMindClient, stock_id: str, asof: str, years: int = 3) -> 
         if "402" in str(e):
             raise
         rev = pd.DataFrame()
+    if not rev.empty:
+        rev = rev[rev["known_date"] <= pd.Timestamp(asof) + pd.Timedelta(hours=23)]
     if not rev.empty and rev["yoy"].notna().any():
         last = rev.dropna(subset=["yoy"]).iloc[-1]
         m = rev.index[-1]
@@ -120,7 +142,7 @@ def analyze(client: FinMindClient, stock_id: str, asof: str, years: int = 3) -> 
 
     # ---- 損益表（季）----
     try:
-        inc = _pivot(client.fetch(IS_DS, stock_id, start, asof, max_age_days=7))
+        inc = _known(_pivot(client.fetch(IS_DS, stock_id, start, asof, max_age_days=7)), asof)
     except RuntimeError as e:
         if "402" in str(e):
             raise
@@ -162,7 +184,7 @@ def analyze(client: FinMindClient, stock_id: str, asof: str, years: int = 3) -> 
 
     # ---- 資產負債表 ----
     try:
-        bs = _pivot(client.fetch(BS_DS, stock_id, start, asof, max_age_days=7))
+        bs = _known(_pivot(client.fetch(BS_DS, stock_id, start, asof, max_age_days=7)), asof)
     except RuntimeError as e:
         if "402" in str(e):
             raise
@@ -187,7 +209,7 @@ def analyze(client: FinMindClient, stock_id: str, asof: str, years: int = 3) -> 
 
     # ---- 現金流量表（台灣為年初至今累計）----
     try:
-        cf = _pivot(client.fetch(CF_DS, stock_id, start, asof, max_age_days=7))
+        cf = _known(_pivot(client.fetch(CF_DS, stock_id, start, asof, max_age_days=7)), asof)
     except RuntimeError as e:
         if "402" in str(e):
             raise

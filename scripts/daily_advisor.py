@@ -22,9 +22,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from twbot.advisor import analyst, fundamentals, html_report, news, report, reviewer, risk, watchlist  # noqa: E402
-from twbot.advisor.regime import judge  # noqa: E402
-from twbot.advisor.scanner import breadth, scan, scan_rebound  # noqa: E402
+from twbot.advisor import analyst, html_report, news, pipeline, report, reviewer, risk, watchlist  # noqa: E402
 from twbot.data.finmind import FinMindClient  # noqa: E402
 from twbot.market.exchange import Exchange  # noqa: E402
 from twbot.market.store import MarketStore  # noqa: E402
@@ -74,84 +72,17 @@ def main():
     revenue = ex.monthly_revenue() if not a.skip_update else pd.DataFrame()
     print(f"處置股 {len(disposal)} 檔、注意股 {len(notices)} 檔、除權息預告 {len(exdiv)} 筆、月營收 {len(revenue)} 筆")
 
-    print("== 3. 大盤濾網 ==")
+    print("== 3~8. 大盤濾網、掃盤、財報、回顧、分析師、錯殺反彈 ==")
     mkt = reviewer.market_close(client, str(asof))
     if mkt.empty:
         mkt = store.index_series()
-    regime = judge(mkt[mkt.index <= pd.Timestamp(asof)], breadth(panel))
-    print("大盤：", regime.line())
-
-    print("== 4. 掃盤員 ==")
-    cands = scan(panel, revenue, excluded=disposal, min_avg_value=a.min_value, top_n=a.scan_top,
-                 market_close=mkt if len(mkt) else None)
-    if cands.empty:
-        print("今天沒有符合條件的候選股")
-    else:
-        print(cands[["名稱", "收盤", "訊號", "技術分數"]].to_string())
-
-    print("== 5. 財報員 ==")
-    funds = {}
-    for sid in cands.index:
-        try:
-            funds[sid] = fundamentals.analyze(client, sid, str(asof))
-        except RuntimeError as e:
-            print(f"  {sid} 財報失敗：{e}")
-            if "402" in str(e):
-                break
-    prelim = sorted(cands.index, key=lambda s: 0.6 * cands.loc[s, "技術分數"] + 0.4 * (funds[s].score if s in funds else 50),
-                    reverse=True)[:a.deep]
-
-    print(f"== 6. 回顧員（{len(prelim)} 檔相似情境回測）==")
-    picks = []
-    for sid in prelim:
-        row = cands.loc[sid]
-        fr = funds.get(sid)
-        try:
-            rv = reviewer.review(client, sid, str(asof), today_signals=str(row["訊號"]).split("、"),
-                                 revenue_yoy=fr.revenue_yoy_series if fr else None)
-        except RuntimeError as e:
-            print(f"  {sid} 回顧失敗：{e}")
-            if "402" in str(e):
-                break
-            continue
-        flags = risk.flags_for(sid, row, notices, exdiv, asof)
-        p = analyst.evaluate(sid, row, fr, rv, flags)
-        print(f"  {sid} {p.name} 總分 {p.total:.0f}（技術 {p.tech:.0f} 財報 {p.fund:.0f} 歷史 {p.hist:.0f}）")
-        picks.append(p)
-
-    print("== 7. 分析師挑選 ==")
-    chosen, rest = analyst.choose(picks, regime)
-
-    print("== 8. 錯殺反彈 ==")
-    rb = scan_rebound(panel, revenue, excluded=disposal, min_avg_value=a.min_value,
-                      market_close=mkt if len(mkt) else None)
-    rb_picks = []
-    if not rb.empty:
-        print(rb[["名稱", "收盤", "20日漲幅", "RSI", "訊號", "技術分數"]].to_string())
-        for sid in rb.index:
-            if sid not in funds:
-                try:
-                    funds[sid] = fundamentals.analyze(client, sid, str(asof))
-                except RuntimeError as e:
-                    print(f"  {sid} 財報失敗：{e}")
-                    if "402" in str(e):
-                        break
-        order = sorted(rb.index, key=lambda s: 0.4 * rb.loc[s, "技術分數"] + 0.6 * (funds[s].score if s in funds else 50),
-                       reverse=True)
-        for sid in order[:a.rebound_deep]:
-            row, fr = rb.loc[sid], funds.get(sid)
-            try:
-                rv = reviewer.review(client, sid, str(asof), revenue_yoy=fr.revenue_yoy_series if fr else None,
-                                     kind="rebound")
-            except RuntimeError as e:
-                print(f"  {sid} 回顧失敗：{e}")
-                if "402" in str(e):
-                    break
-                continue
-            p = analyst.evaluate_rebound(sid, row, fr, rv, risk.flags_for(sid, row, notices, exdiv, asof))
-            print(f"  {sid} {p.name} 反彈分 {p.total:.0f}（技術 {p.tech:.0f} 財報 {p.fund:.0f} 歷史 {p.hist:.0f}）{p.signals}")
-            rb_picks.append(p)
-    rb_chosen, rb_rest = analyst.choose_rebound(rb_picks)
+    try:
+        day = pipeline.run_day(client, panel, asof, mkt, revenue, disposal, notices, exdiv, scan_top=a.scan_top,
+                               deep=a.deep, rebound_deep=a.rebound_deep, min_value=a.min_value)
+    except RuntimeError as e:
+        sys.exit(f"FinMind 額度不足，今天先停：{e}")
+    regime, cands, chosen, rest = day.regime, day.cands, day.chosen, day.rest
+    rb, rb_chosen, rb_rest = day.rb, day.rb_chosen, day.rb_rest
 
     print("== 9. 觀望名單 ==")
     wl_path = ROOT / "history" / "watchlist.csv"

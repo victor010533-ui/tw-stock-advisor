@@ -1,0 +1,77 @@
+name: 歷史重播回測
+
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: "從哪天開始重播"
+        default: "2026-01-02"
+      round:
+        description: "第幾輪（自動接續用，不用改）"
+        default: "1"
+
+permissions:
+  contents: write
+  actions: write               # 跑不完時自動觸發下一輪
+
+concurrency:
+  group: replay-backtest
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      TZ: Asia/Taipei
+      FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: 還原資料快取
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data_store
+            data_cache
+          key: twbt-${{ github.run_id }}
+          restore-keys: |
+            twbt-
+            twdata-
+
+      - name: 重播回測（單輪最多約 5 小時，跑不完會存進度）
+        run: python scripts/replay_backtest.py --start "${{ inputs.start }}" --time-budget 290
+
+      - name: 儲存資料快取
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data_store
+            data_cache
+          key: twbt-${{ github.run_id }}
+
+      - name: 提交回測結果
+        if: always()
+        run: |
+          git config user.name "tw-advisor-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add reports/backtest || true
+          git diff --cached --quiet || git commit -m "歷史重播回測（第 ${{ inputs.round }} 輪）"
+          git pull --rebase || true
+          git push || true
+
+      - name: 還沒跑完就自動開下一輪（最多 6 輪）
+        if: success() && hashFiles('reports/backtest/UNFINISHED') != '' && inputs.round < 6
+        run: |
+          next=$(( ${{ inputs.round }} + 1 ))
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/workflows/replay_backtest.yml/dispatches" \
+            -f ref=main -f "inputs[start]=${{ inputs.start }}" -f "inputs[round]=${next}"
