@@ -6,6 +6,8 @@ import os
 from datetime import date
 
 import pandas as pd
+import time
+
 import requests
 
 from .analyst import Pick
@@ -136,11 +138,26 @@ def send_telegram(messages: list[str], token: str | None = None, chat_id: str | 
     ok = True
     for cid in [c.strip() for c in chat_id.split(",") if c.strip()]:   # 可用逗號分隔多個（個人、群組）
         for m in messages:
-            r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                              data={"chat_id": cid, "text": m, "parse_mode": "HTML",
-                                    "disable_web_page_preview": "true"}, timeout=30)
-            if r.status_code != 200:
+            err = ""
+            for attempt in range(4):   # 網路偶爾斷線（connection reset），重試幾次，不要讓整支程式掛掉
+                try:
+                    r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                                      data={"chat_id": cid, "text": m, "parse_mode": "HTML",
+                                            "disable_web_page_preview": "true"}, timeout=30)
+                    if r.status_code == 200:
+                        err = ""
+                        break
+                    err = f"{r.status_code} {r.text[:200]}"
+                    if r.status_code == 429:
+                        time.sleep(int(r.json().get("parameters", {}).get("retry_after", 5)) + 1)
+                        continue
+                    if r.status_code < 500:
+                        break
+                except requests.RequestException as e:
+                    err = str(e)[:200]
+                time.sleep(5 * (attempt + 1))
+            if err:
                 ok = False
-                print(f"Telegram 傳送到 {cid} 失敗：{r.status_code} {r.text[:200]}")
+                print(f"Telegram 有一則傳送失敗：{err}")
     print(f"Telegram 推播{'完成' if ok else '有失敗'}")
     return ok
