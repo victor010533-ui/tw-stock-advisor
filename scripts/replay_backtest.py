@@ -100,6 +100,7 @@ def parse_args():
     p.add_argument("--cache-dir", default=str(ROOT / "data_cache"))
     p.add_argument("--out", default=str(ROOT / "reports" / "backtest"))
     p.add_argument("--skip-update", action="store_true")
+    p.add_argument("--report-only", action="store_true", help="不重播，只用目前已完成的名單出中途報告（寫到 interim/）")
     return p.parse_args()
 
 
@@ -278,6 +279,16 @@ def main():
     days = [d for d in full["close"].index if start <= d <= end]
     print(f"全市場資料 {ds[0]}～{ds[-1]}，重播 {len(days)} 個交易日", flush=True)
 
+    if a.report_only:
+        picks = pd.read_csv(picks_path, dtype={"stock_id": str})
+        st = json.loads(state_path.read_text())["done"]
+        sub = out / "interim"
+        sub.mkdir(parents=True, exist_ok=True)
+        txt = report(picks, full, store, start, end, sub, len(st))
+        txt = txt.replace("# 歷史重播回測", f"# 歷史重播回測【中途結果：名單只到 {max(st)}】", 1)
+        (sub / "README.md").write_text(txt, encoding="utf-8")
+        print(txt)
+        return
     client = PITClient(a.cache_dir, final=f"{end:%Y-%m-%d}")
     state = json.loads(state_path.read_text()) if state_path.exists() else {"done": []}
     done = set(state["done"])

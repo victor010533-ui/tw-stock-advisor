@@ -1,0 +1,40 @@
+name: 回測中途結果
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TZ: Asia/Taipei
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 還原資料快取（只讀）
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data_store
+            data_cache
+          key: twbt-interim-${{ github.run_id }}
+          restore-keys: |
+            twbt-
+      - name: 用已完成的名單算中途結果
+        run: python scripts/replay_backtest.py --report-only --skip-update
+      - name: 提交
+        run: |
+          git config user.name "tw-advisor-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -f reports/backtest/interim
+          git diff --cached --quiet || git commit -m "回測中途結果 $(date +%F)"
+          git pull --rebase || true
+          git push || true
