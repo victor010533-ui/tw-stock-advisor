@@ -2,7 +2,9 @@ name: 收盤復盤
 
 on:
   schedule:
-    - cron: "5 7 * * 1-5"     # 台灣時間週一到週五 15:05（收盤行情已公布；GitHub 排程可能晚幾分鐘）
+    - cron: "5 7 * * 1-5"     # 台灣時間週一到週五 15:05（收盤行情已公布）
+    - cron: "45 7 * * 1-5"    # 備援：GitHub 排程偶爾延遲或漏跑，15:45、16:30 再檢查一次，已經跑過就略過
+    - cron: "30 8 * * 1-5"
   workflow_dispatch:
 
 permissions:
@@ -48,7 +50,7 @@ jobs:
           git clone --depth 1 "https://x-access-token:${PAGES_TOKEN}@github.com/${PAGES_REPO}.git" site || mkdir -p site
 
       - name: 收盤復盤
-        run: python scripts/daily_review.py
+        run: python scripts/daily_review.py ${{ github.event_name == 'schedule' && '--skip-if-done' || '' }}
 
       - name: 發布復盤網頁（GitHub Pages）
         if: env.PAGES_TOKEN != ''

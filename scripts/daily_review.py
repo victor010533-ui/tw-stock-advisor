@@ -36,6 +36,7 @@ def parse_args():
     p.add_argument("--days", type=int, default=45, help="追蹤幾天內的推薦（日曆天）")
     p.add_argument("--wait-minutes", type=int, default=40, help="今天收盤資料還沒出來時最多等幾分鐘")
     p.add_argument("--no-telegram", action="store_true")
+    p.add_argument("--skip-if-done", action="store_true", help="今天已經有復盤報告就不再跑（備援排程用）")
     p.add_argument("--store-dir", default=str(ROOT / "data_store"))
     p.add_argument("--log", default=str(ROOT / "history" / "picks_log.csv"))
     p.add_argument("--out", default=str(ROOT / "reports" / "review"))
@@ -86,6 +87,9 @@ def main():
     today = pd.Timestamp(a.date).date() if a.date else date.today()
     store, ex = MarketStore(a.store_dir), Exchange()
     cache = Path(a.store_dir) / "intraday"
+    if a.skip_if_done and (Path(a.out) / f"{today:%Y-%m-%d}.md").exists():
+        print("今天已經復盤過了（備援排程），略過")
+        return
     log = Path(a.log)
     if not log.exists():
         sys.exit("還沒有推薦紀錄 history/picks_log.csv")
@@ -111,7 +115,7 @@ def main():
         time.sleep(300)
 
     print("== 2. 推薦日之後的每日行情 ==")
-    start = pd.Timestamp(picks["date"].min()).date() + timedelta(days=1)
+    start = pd.Timestamp(picks["date"].min()).date()   # 含推薦當天，才算得出隔天漲跌
     frames = []
     for i in range((today - start).days + 1):
         d = start + timedelta(days=i)
