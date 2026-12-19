@@ -1,0 +1,85 @@
+name: 策略實驗室（大量回測）
+
+on:
+  workflow_dispatch:
+    inputs:
+      universe:
+        description: "股票池檔數（現在流動性前 N 名）"
+        default: "400"
+      round:
+        description: "第幾輪（自動接續用，不用改）"
+        default: "1"
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "scripts/strategy_lab.py"
+      - "twbot/lab/**"
+      - ".github/workflows/strategy_lab.yml"
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: strategy-lab-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      TZ: Asia/Taipei
+      FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: 還原策略實驗室資料快取
+        uses: actions/cache/restore@v4
+        with:
+          path: lab_cache
+          key: twlab-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: twlab-
+
+      - name: 還原全市場倉庫（選股票池用）
+        uses: actions/cache/restore@v4
+        with:
+          path: data_store
+          key: twdata-none
+          restore-keys: twdata-
+
+      - name: 抓資料＋回測（抓資料最多約 4.5 小時，跑不完存進度）
+        run: python scripts/strategy_lab.py --universe "${{ inputs.universe || '400' }}" --time-budget 270
+
+      - name: 儲存資料快取
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: lab_cache
+          key: twlab-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: 提交回測結果
+        if: always()
+        run: |
+          git config user.name "tw-advisor-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -f reports/strategy_lab || true
+          git diff --cached --quiet || git commit -m "策略實驗室回測結果"
+          git pull --rebase origin "${GITHUB_REF_NAME}" || true
+          git push origin "HEAD:${GITHUB_REF_NAME}" || true
+
+      - name: 還沒抓完就自動開下一輪（最多 4 輪）
+        if: success() && hashFiles('reports/strategy_lab/UNFINISHED') != '' && (inputs.round || '1') < 4
+        run: |
+          next=$(( ${{ inputs.round || '1' }} + 1 ))
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/workflows/strategy_lab.yml/dispatches" \
+            -f "ref=${GITHUB_REF_NAME}" -f "inputs[universe]=${{ inputs.universe || '400' }}" -f "inputs[round]=${next}" \
+            || echo "無法自動接續（workflow 不在 main），請手動重跑"
